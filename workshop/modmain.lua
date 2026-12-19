@@ -23,6 +23,25 @@ end
 local COMPANION_VER = modinfo and modinfo.version or "?"
 local RELEASES_URL = "https://github.com/f1sherb0y/StarveJIT/releases/latest"
 local GITHUB_URL = "https://github.com/f1sherb0y/StarveJIT"
+local WORKSHOP_URL = "https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361"
+
+local function GetClientPlatformKind()
+    local plat = rawget(G, "PLATFORM")
+    local arch = rawget(G, "APP_ARCHITECTURE")
+    if plat == "OSX_STEAM" or plat == "OSX_APP" then
+        return "osx"
+    end
+    if arch == "x32" then
+        return "x32"
+    end
+    if plat == "LINUX_STEAM" then
+        return "linux_native"
+    end
+    if rawget(G, "IS_STEAM_DECK") == true then
+        return "steam_deck"
+    end
+    return "win_or_proton"
+end
 
 local SHOW_MENU_BADGE = GetModConfigData("show_menu_badge")
 if SHOW_MENU_BADGE == nil then SHOW_MENU_BADGE = true end
@@ -84,6 +103,7 @@ end
 local function GetStatusSummary()
     local sj = GetStarveJIT()
     local app_build = rawget(G, "APP_VERSION") and tostring(rawget(G, "APP_VERSION")) or "unknown"
+    local plat_kind = GetClientPlatformKind()
     if not sj then
         return {
             active = false,
@@ -96,6 +116,7 @@ local function GetStatusSummary()
             jit_on = false,
             app_build = app_build,
             build_match = IsSupportedBuild(app_build),
+            plat_kind = plat_kind,
         }
     end
     local ok, jit_on = pcall(sj.status)
@@ -114,6 +135,7 @@ local function GetStatusSummary()
         jit_on = ok and (jit_on == true) or false,
         app_build = app_build,
         build_match = true,
+        plat_kind = plat_kind,
     }
 end
 
@@ -184,6 +206,12 @@ local function AddStatusText(screen, st)
         elseif not st.jit_on then
             label = label .. " (JIT OFF)"
         end
+    elseif st.plat_kind == "osx" then
+        label = L("StarveJIT (Unsupported OS)", "StarveJIT（不支持 macOS）",
+            "StarveJIT（不支援 macOS）", "StarveJIT (macOS 미지원)")
+    elseif st.plat_kind == "x32" then
+        label = L("StarveJIT (Use 64-bit)", "StarveJIT（请用 64 位）",
+            "StarveJIT（請用 64 位元）", "StarveJIT (64비트 필요)")
     elseif st.build_match then
         label = L("Install StarveJIT", "安装 StarveJIT", "安裝 StarveJIT", "StarveJIT 설치")
     else
@@ -284,13 +312,43 @@ if SHOW_MENU_BADGE then
             elseif cur.active and not cur.update_needed then
                 title = cur.version
                 body = string.format(L(
-                    "Engine active (%s / %s)\nClient JIT: %s   ·   DST build: %s\nWorkshop companion: v%s\n\nTo uninstall on Windows, run uninstall_windows.bat.",
-                    "引擎已生效（%s / %s）\n客户端 JIT：%s   ·   游戏版本：%s\n创意工坊伴生模组：v%s\n\nWindows 卸载请运行 uninstall_windows.bat。",
-                    "引擎已生效（%s / %s）\n用戶端 JIT：%s   ·   遊戲版本：%s\n工作坊伴生模組：v%s\n\nWindows 移除請執行 uninstall_windows.bat。",
-                    "엔진 활성화 (%s / %s)\n클라이언트 JIT: %s   ·   DST 빌드: %s\n창작마당 보조 모드: v%s\n\nWindows 제거: uninstall_windows.bat 실행"
+                    "Engine active (%s / %s)\nClient JIT: %s   ·   DST build: %s\nWorkshop companion: v%s\n\nTo uninstall: quit DST and run uninstall_windows.bat (Proton: bash uninstall_proton.sh), or remove dbghelp.dll & StarveJIT/ from bin64/.",
+                    "引擎已生效（%s / %s）\n客户端 JIT：%s   ·   游戏版本：%s\n创意工坊伴生模组：v%s\n\n卸载：退出游戏运行 uninstall_windows.bat（Proton 运行 bash uninstall_proton.sh），或在 Steam「浏览本地文件」进入 bin64 删除 dbghelp.dll 与 StarveJIT 文件夹。",
+                    "引擎已生效（%s / %s）\n用戶端 JIT：%s   ·   遊戲版本：%s\n工作坊伴生模組：v%s\n\n移除：退出遊戲執行 uninstall_windows.bat（Proton 執行 bash uninstall_proton.sh），或於 Steam「瀏覽本機檔案」進入 bin64 刪除 dbghelp.dll 與 StarveJIT 資料夾。",
+                    "엔진 활성화 (%s / %s)\n클라이언트 JIT: %s   ·   DST 빌드: %s\n창작마당 보조 모드: v%s\n\n제거: 게임 종료 후 uninstall_windows.bat (Proton: bash uninstall_proton.sh) 실행 또는 bin64에서 dbghelp.dll 및 StarveJIT 폴더 삭제."
                 ), cur.os, cur.arch, cur.jit_on and "ON" or "OFF", cur.app_build, COMPANION_VER)
                 primary_text = L("GitHub Page", "访问 GitHub", "前往 GitHub", "GitHub 페이지")
                 primary_url = GITHUB_URL
+            elseif cur.plat_kind == "osx" then
+                title = L(
+                    "StarveJIT — Unsupported Platform (macOS)",
+                    "StarveJIT — 暂不支持 macOS 客户端",
+                    "StarveJIT — 暫不支援 macOS 用戶端",
+                    "StarveJIT — macOS 미지원"
+                )
+                body = L(
+                    "StarveJIT currently supports 64-bit Windows, Linux / Steam Deck (via Steam Proton), and Linux / Windows Dedicated Servers.\n\nYour macOS client will continue running safely on stock Lua 5.1.",
+                    "StarveJIT 目前支持 64 位 Windows、Linux / Steam Deck（通过 Steam Proton）客户端，以及 Linux / Windows 专用服务器，暂不支持 macOS 客户端。\n\n当前游戏将继续安全地以原版引擎运行。",
+                    "StarveJIT 目前支援 64 位元 Windows、Linux / Steam Deck（透過 Steam Proton）用戶端，以及 Linux / Windows 專用伺服器，暫不支援 macOS。\n\n目前遊戲將繼續安全地以原版引擎執行。",
+                    "StarveJIT는 현재 64비트 Windows, Linux / Steam Deck (Steam Proton) 및 전용 서버만 지원하며 macOS 클라이언트는 지원하지 않습니다.\n\n기본 엔진으로 안전하게 실행됩니다."
+                )
+                primary_text = L("GitHub Page", "访问 GitHub", "前往 GitHub", "GitHub 페이지")
+                primary_url = GITHUB_URL
+            elseif cur.plat_kind == "x32" then
+                title = L(
+                    "StarveJIT — 64-bit DST Required",
+                    "StarveJIT — 请使用 64 位客户端启动",
+                    "StarveJIT — 請使用 64 位元用戶端啟動",
+                    "StarveJIT — 64비트 클라이언트 필요"
+                )
+                body = L(
+                    "You are running the 32-bit DST client (bin/).\n\nStarveJIT requires 64-bit DST (bin64/). Quit the game, launch 64-bit Don't Starve Together from Steam, and run the StarveJIT installer if you haven't yet.",
+                    "当前正在运行 32 位客户端（bin/）。\n\nStarveJIT 仅支持 64 位版（bin64/）：请退出游戏，在 Steam 中以默认 64 位模式启动《饥荒联机版》（若尚未安装引擎，请按安装说明执行一次安装命令）。",
+                    "目前正在執行 32 位元用戶端（bin/）。\n\nStarveJIT 僅支援 64 位元版（bin64/）：請退出遊戲，於 Steam 以預設 64 位元模式啟動《Don't Starve Together》。",
+                    "현재 32비트 클라이언트(bin/)로 실행 중입니다.\n\nStarveJIT는 64비트(bin64/) 전용입니다. 게임을 종료하고 Steam에서 64비트 모드로 실행해 주세요."
+                )
+                primary_text = L("Install Guide", "查看安装说明", "查看安裝說明", "설치 안내")
+                primary_url = WORKSHOP_URL
             elseif not cur.build_match then
                 title = L(
                     "StarveJIT — Waiting for Build Update",
@@ -326,6 +384,29 @@ if SHOW_MENU_BADGE then
                 )
                 primary_text = L("Check Releases", "查看新版发布", "查看新版發布", "릴리스 확인")
                 primary_url = RELEASES_URL
+            elseif cur.plat_kind == "linux_native" then
+                title = L(
+                    "StarveJIT — Enable Steam Proton on Linux",
+                    "StarveJIT — Linux 客户端请启用 Proton",
+                    "StarveJIT — Linux 用戶端請啟用 Proton",
+                    "StarveJIT — Linux Proton 활성화 필요"
+                )
+                body = L(
+                    "You are running the native Linux client. On Linux / Steam Deck, StarveJIT runs the 64-bit client via Steam Proton:\n"
+                    .. "1. Quit DST → Steam Library → Right-click DST → Properties → Compatibility → Force Steam Play (Proton), launch once & quit.\n"
+                    .. "2. Click 'Install Guide' below to copy & run the 1-line Proton installer in your terminal.",
+                    "当前运行的是原生 Linux 客户端。Linux / Steam Deck 客户端需通过 Steam Proton 运行 64 位版：\n"
+                    .. "1. 退出游戏 → Steam 库右键饥荒 → 属性 → 兼容性 → 勾选强制使用 Proton，启动一次游戏并退出\n"
+                    .. "2. 点击下方「安装说明」复制 Proton 一行安装命令在终端执行，再启动游戏即可",
+                    "目前執行的是原生 Linux 用戶端。Linux / Steam Deck 需透過 Steam Proton 執行 64 位元版：\n"
+                    .. "1. 退出遊戲 → Steam 右鍵遊戲 → 內容 → 相容性 → 勾選強制使用 Proton，啟動一次並退出\n"
+                    .. "2. 點擊下方「安裝說明」複製 Proton 一行安裝指令於終端機執行，再啟動遊戲即可",
+                    "현재 네이티브 Linux 클라이언트입니다. Linux / Steam Deck에서는 Steam Proton이 필요합니다:\n"
+                    .. "1. 게임 종료 → Steam 속성 → 호환성 → Proton 강제 사용 체크 후 1회 실행 및 종료\n"
+                    .. "2. 아래 '설치 안내'에서 Proton 한 줄 설치 명령어를 복사해 터미널에서 실행하세요."
+                )
+                primary_text = L("Install Guide", "查看安装说明", "查看安裝說明", "설치 안내")
+                primary_url = WORKSHOP_URL
             else
                 if cur.update_needed then
                     title = L("StarveJIT Update", "StarveJIT 可更新", "StarveJIT 可更新", "StarveJIT 업데이트")
@@ -336,22 +417,47 @@ if SHOW_MENU_BADGE then
                         "엔진: %s   ·   보조 모드: v%s"
                     ), cur.version, COMPANION_VER)
                 else
-                    title = L("StarveJIT Setup", "StarveJIT 安装指引", "StarveJIT 安裝指引", "StarveJIT 설치 안내")
+                    title = L("StarveJIT Setup", "StarveJIT 安装 / 更新指引", "StarveJIT 安裝 / 更新指引", "StarveJIT 설치 / 업데이트 안내")
                     body = L(
-                        "The Workshop mod is enabled. The engine is not running.",
-                        "伴生模组已启用，尚未检测到 StarveJIT 引擎。",
-                        "伴生模組已啟用，尚未偵測到 StarveJIT 引擎。",
-                        "보조 모드는 켜져 있지만 StarveJIT 엔진이 실행되지 않았습니다."
+                        "Companion mod is enabled, but the matching StarveJIT engine is not active (run once after subscribing or updating).",
+                        "伴生模组已启用，尚未加载适配当前版本的 StarveJIT 引擎（首次安装或更新后需执行一次）。",
+                        "伴生模組已啟用，尚未載入適配目前版本的 StarveJIT 引擎（首次安裝或更新後需執行一次）。",
+                        "보조 모드가 켜져 있으나 현재 버전의 StarveJIT 엔진이 활성화되지 않았습니다."
                     )
                 end
-                body = body .. "\n\n" .. L(
-                    "Quit DST and open your Steam library folder.\nsteamapps/workshop/content/322330/3853257361\nRun install_windows.bat (Proton: ./install_proton.sh).\nRestart DST. If files are missing, use the ZIP below.",
-                    "退出游戏，在 Steam 库目录打开以下文件夹\nsteamapps/workshop/content/322330/3853257361\n运行 install_windows.bat（Proton 用 ./install_proton.sh）\n再启动游戏。缺少文件时可从下方下载压缩包。",
-                    "退出遊戲，在 Steam 收藏庫目錄開啟以下資料夾\nsteamapps/workshop/content/322330/3853257361\n執行 install_windows.bat（Proton 用 ./install_proton.sh）\n再啟動遊戲。缺少檔案時可從下方下載壓縮檔。",
-                    "게임을 종료하고 Steam 라이브러리 폴더를 여세요.\nsteamapps/workshop/content/322330/3853257361\ninstall_windows.bat (Proton: ./install_proton.sh) 실행 후\n게임을 다시 시작하세요. 파일이 없으면 ZIP을 받으세요."
-                )
-                primary_text = L("Download ZIP", "备用下载", "備用下載", "ZIP 다운로드")
-                primary_url = RELEASES_URL
+                if cur.plat_kind == "steam_deck" then
+                    body = body .. "\n\n" .. L(
+                        "Quit DST and switch to Desktop Mode:\n"
+                        .. "• Recommended: Click 'Install Guide' below, copy the 1-line Proton command, and run it in Konsole.\n"
+                        .. "• Or in Steam: Manage → Browse local files → step up to steamapps/workshop/content/322330/3853257361 and run bash install_proton.sh.",
+                        "请退出游戏并切到桌面模式：\n"
+                        .. "• 一行命令（推荐，免找目录）：点击下方「查看安装命令」复制 Proton 安装命令，在终端（Konsole）粘贴回车\n"
+                        .. "• 本地脚本：Steam 右键饥荒 → 管理 → 浏览本地文件 → 退回上级 steamapps/workshop/content/322330/3853257361 运行 bash install_proton.sh",
+                        "請退出遊戲並切至桌面模式：\n"
+                        .. "• 一行指令（推薦，免找目錄）：點擊下方「查看安裝指令」複製 Proton 安裝指令，於終端機（Konsole）貼上執行\n"
+                        .. "• 本機腳本：Steam 右鍵遊戲 → 管理 → 瀏覽本機檔案 → 上層 steamapps/workshop/content/322330/3853257361 執行 bash install_proton.sh",
+                        "게임을 종료하고 데스크톱 모드로 전환하세요:\n"
+                        .. "• 추천: 아래 '설치 안내'에서 Proton 한 줄 명령어를 복사해 Konsole에서 실행\n"
+                        .. "• 로컬 스크립트: Steam 로컬 파일 탐색 → 상위 steamapps/workshop/content/322330/3853257361에서 bash install_proton.sh 실행"
+                    )
+                else
+                    body = body .. "\n\n" .. L(
+                        "Quit DST first, then install or update with zero path hunting:\n"
+                        .. "• One-line auto installer (Recommended): Click 'Install Guide' below to copy the 1-line command for Windows PowerShell or Linux Proton terminal.\n"
+                        .. "• Local script: In Steam, right-click DST → Manage → Browse local files → step up to steamapps/workshop/content/322330/3853257361 and run install_windows.bat (Proton: bash install_proton.sh).",
+                        "请先退出游戏，任选一种方式完成安装或覆盖更新：\n"
+                        .. "• 一行命令自动安装（推荐，免找目录）：点击下方「查看安装命令」，复制对应的一行命令到 Windows PowerShell（或 Linux Proton 终端）粘贴回车\n"
+                        .. "• 从 Steam 快捷打开目录：Steam 库右键饥荒 → 管理 → 浏览本地文件 → 点地址栏 steamapps 进入 workshop/content/322330/3853257361，运行 install_windows.bat（Proton 运行 bash install_proton.sh）",
+                        "請先退出遊戲，任選一種方式完成安裝或覆蓋更新：\n"
+                        .. "• 一行指令自動安裝（推薦，免找目錄）：點擊下方「查看安裝指令」，複製對應指令至 Windows PowerShell（或 Linux Proton 終端機）貼上執行\n"
+                        .. "• 從 Steam 快捷開啟目錄：Steam 右鍵遊戲 → 管理 → 瀏覽本機檔案 → 點網址列 steamapps 進入 workshop/content/322330/3853257361，執行 install_windows.bat（Proton 執行 bash install_proton.sh）",
+                        "게임을 먼저 종료한 뒤 아래 방법 중 하나로 설치/업데이트하세요:\n"
+                        .. "• 한 줄 자동 설치 (추천): 아래 '설치 안내'를 눌러 Windows PowerShell 또는 Linux Proton 터미널용 한 줄 명령어를 복사해 실행\n"
+                        .. "• Steam 폴더 바로가기: Steam에서 DST 우클릭 → 관리 → 로컬 파일 탐색 → 상위 steamapps/workshop/content/322330/3853257361에서 install_windows.bat (Proton: bash install_proton.sh) 실행"
+                    )
+                end
+                primary_text = L("Install Guide", "查看安装命令", "查看安裝指令", "설치 안내")
+                primary_url = WORKSHOP_URL
             end
 
             local popup
@@ -397,7 +503,7 @@ if SHOW_MENU_BADGE then
                     ShowDialog(false)
                 end)
             end
-        elseif not st.active and st.build_match and not promptHandled then
+        elseif not st.active and st.plat_kind ~= "osx" and (st.build_match or st.plat_kind == "x32" or st.plat_kind == "linux_native") and not promptHandled then
             OfferInstall(self, ShowDialog)
         end
         self.starvejit_badge = btn
