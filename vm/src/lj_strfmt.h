@@ -21,7 +21,8 @@ typedef struct FormatState {
 /* Format types (max. 16). */
 typedef enum FormatType {
   STRFMT_EOF, STRFMT_ERR, STRFMT_LIT,
-  STRFMT_INT, STRFMT_UINT, STRFMT_NUM, STRFMT_STR, STRFMT_CHAR, STRFMT_PTR
+  STRFMT_INT, STRFMT_UINT, STRFMT_NUM, STRFMT_STR, STRFMT_CHAR, STRFMT_PTR,
+  STRFMT_FLAGS, STRFMT_WIDTHERR
 } FormatType;
 
 /* Format subtypes (bits are reused). */
@@ -40,6 +41,7 @@ typedef enum FormatType {
 #define STRFMT_F_SPACE	0x0800
 #define STRFMT_F_ALT	0x1000
 #define STRFMT_F_UPPER	0x2000
+#define STRFMT_F_MSVCR90	0x4000
 
 /* Format indicator fields. */
 #define STRFMT_SH_WIDTH	16
@@ -73,7 +75,7 @@ typedef enum FormatType {
 #define STRFMT_MAXBUF_PTR	(2+2*sizeof(ptrdiff_t))  /* "0x" + hex ptr. */
 
 /* Format parser. */
-LJ_FUNC SFormat LJ_FASTCALL lj_strfmt_parse(FormatState *fs);
+LJ_FUNC SFormat LJ_FASTCALL lj_strfmt_parse(FormatState *fs, int lua51);
 
 static LJ_AINLINE void lj_strfmt_init(FormatState *fs, const char *p, MSize len)
 {

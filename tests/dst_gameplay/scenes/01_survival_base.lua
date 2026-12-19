@@ -896,7 +896,10 @@ return {
             end
             ctx.step(2)
 
-            for i = 1, 3 do
+            -- On day one brushing earns no prize or obedience. Feed enough
+            -- to meet the higher riding threshold before brushing.
+            local feeds = math.ceil(TUNING.BEEFALO_MIN_BUCK_OBEDIENCE / TUNING.BEEFALO_DOMESTICATION_FEED_OBEDIENCE)
+            for i = 1, feeds do
                 local grass = give_one(ctx, p, "cutgrass")
                 local accepted = beef.components.trader:AcceptGift(p, grass)
                 ctx.assert(accepted, "beefalo accepted cutgrass #" .. tostring(i))
@@ -906,11 +909,8 @@ return {
             ctx.assert(beef.components.domesticatable:GetObedience() > 0, "beefalo obedience increased after feeding")
             ctx.assert(beef.components.hunger:GetPercent() > 0, "beefalo hunger increased after feeding")
 
-            -- Ensure obedience meets TUNING.BEEFALO_SADDLEABLE_OBEDIENCE
-            if not beef.components.rideable.saddleable then
-                beef.components.domesticatable:DeltaObedience(0.5)
-            end
             ctx.assert(beef.components.rideable.saddleable, "beefalo is saddleable")
+            ctx.assert(beef.components.rideable:TestObedience(), "fed beefalo is obedient enough to ride")
 
             -- Brush beefalo
             local brushed_event = false

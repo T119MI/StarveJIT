@@ -2337,7 +2337,7 @@ LJFOLD(FLOAD TNEW IRFL_TAB_HMASK)
 LJFOLDF(fload_tab_tnew_hmask)
 {
   if (LJ_LIKELY(J->flags & JIT_F_OPT_FOLD) && lj_opt_fwd_tptr(J, fins->op1))
-    return INTFOLD((1 << fleft->op2)-1);
+    return INTFOLD((1 << sj_tnew_hbits(fleft->op2))-1);
   return NEXTFOLD;
 }
 

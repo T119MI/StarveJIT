@@ -15,29 +15,31 @@
 #include <string.h>
 
 #include "sj_dst_opt_linux.h"
+#include "builds/active_meta.inc"
+#include "builds/active_linux_rvas.inc"
 
-/* Build 765779 RVAs mirrored for mock vtable layout tests */
+/* Active build RVAs mirrored for mock vtable layout tests */
 #define MOCK_PIE_BASE          0x000010000000ULL
-#define RVA_COMP_GETNET_NULL   0x0a4270UL
-#define RVA_COMP_GETNET_SELF   0x06ea40UL
-#define RVA_COMP_USES32_FALSE  0x06ea50UL
-#define RVA_COMP_USES32_TRUE   0x0bbcc0UL
-#define RVA_VTBL_ANIMSTATE     0x516a98UL
-#define RVA_VTBL_TRANSFORM     0x518fe0UL
-#define RVA_VTBL_PHYSICS       0x518408UL
-#define RVA_VTBL_MINIMAP       0x517388UL
-#define RVA_VTBL_LIGHT         0x518708UL
-#define RVA_VTBL_NET6C28       0x516c28UL
-#define RVA_VTBL_NET7148       0x517148UL
-#define RVA_VTBL_NET7BF8       0x517bf8UL
-#define RVA_VTBL_SOUNDEMITTER  0x5177c8UL
-#define RVA_VTBL_SHARDCLIENT   0x5178a0UL
-#define RVA_VTBL_DYNSHADOW     0x51e8b0UL
+#define RVA_COMP_GETNET_NULL   DST_OFF_COMP_ASNET_NULL1
+#define RVA_COMP_GETNET_SELF   DST_OFF_COMP_ASNET_THIS
+#define RVA_COMP_USES32_FALSE  DST_OFF_COMP_USES32_FALSE
+#define RVA_COMP_USES32_TRUE   DST_OFF_COMP_USES32_TRUE
+#define RVA_VTBL_ANIMSTATE     DST_OFF_VTBL_COMP_ANIMSTATE
+#define RVA_VTBL_TRANSFORM     DST_OFF_VTBL_COMP_TRANSFORM
+#define RVA_VTBL_PHYSICS       DST_OFF_VTBL_COMP_PHYSICS
+#define RVA_VTBL_MINIMAP       DST_OFF_VTBL_COMP_MINIMAP
+#define RVA_VTBL_LIGHT         DST_OFF_VTBL_COMP_LIGHT
+#define RVA_VTBL_NET6C28       DST_OFF_VTBL_COMP_NET6C28
+#define RVA_VTBL_NET7148       DST_OFF_VTBL_COMP_NET7148
+#define RVA_VTBL_NET7BF8       DST_OFF_VTBL_COMP_NET7BF8
+#define RVA_VTBL_SOUNDEMITTER  DST_OFF_VTBL_COMP_SOUNDEMITTER
+#define RVA_VTBL_SHARDCLIENT   DST_OFF_VTBL_COMP_SHARDCLIENT
+#define RVA_VTBL_DYNSHADOW     DST_OFF_VTBL_COMP_DYNSHADOW
 
 static void test_opt67a_postser_inline(void)
 {
   /* Allocate a fake PIE window big enough to hold mock vtables at exact RVAs */
-  const size_t win_sz = 0x520000UL;
+  const size_t win_sz = 0x540000UL;
   uint8_t *pie = (uint8_t *)calloc(1, win_sz);
   uintptr_t pie_base = (uintptr_t)pie;
   uint8_t comp[0x200];
@@ -111,12 +113,12 @@ static void test_opt67a_postser_inline(void)
   /* 4. Physics */
   memset(comp, 0, sizeof(comp));
   *(void **)comp = (void *)(pie + RVA_VTBL_PHYSICS);
-  *(uint16_t *)(comp + 0xb2) = 0x0401u;
-  *(uint16_t *)(comp + 0xb4) = 0x0413u; /* toggle bits 0x0403, OR bits 0x0010 */
+  *(uint16_t *)(comp + SJ_PHYS_LIN_OFF_PRIOR_REP_FLAGS) = 0x0401u;
+  *(uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS) = 0x0413u; /* toggle bits 0x0403, OR bits 0x0010 */
   assert(sj_netcomp_comp_postser_inline_r24(comp, pie_base) == 1);
   /* ((0x0413 & 0xfbfc) | 0x0401) ^ 0x0403 = (0x0010 | 0x0401) ^ 0x0403 = 0x0411 ^ 0x0403 = 0x0012 */
-  assert(*(uint16_t *)(comp + 0xb2) == 0x0012u);
-  assert(*(uint16_t *)(comp + 0xb4) == 0u);
+  assert(*(uint16_t *)(comp + SJ_PHYS_LIN_OFF_PRIOR_REP_FLAGS) == 0x0012u);
+  assert(*(uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS) == 0u);
 
   /* 5. SoundEmitter */
   memset(comp, 0, sizeof(comp));

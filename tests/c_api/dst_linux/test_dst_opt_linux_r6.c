@@ -3,7 +3,7 @@
 ** Round 6 (Opts 25-28):
 **   - Opt 25A: Fast inline ASCII StringHash (exact match to Klei 0x34bbf0)
 **   - Opt 25B: Single-pass libstdc++ RB-tree lookup for RegisterNetVar
-**   - Opt 26:  No-op PushEvent & OnEntityWake skip decisions + Wake budget 24
+**   - Opt 26:  No-op PushEvent & OnEntityWake skip decisions
 **   - Opt 27:  Direct-Bridge Round 2 clamping & Light::SetColour byte conversion
 **   - Opt 28:  Bullet solver iterations sanitizer & lazy btDbvt predicate
 */
@@ -241,9 +241,9 @@ static void test_opt25b_rbtree_insert_pos(void)
 }
 
 /* =========================================================================
-** Test 3: Opt 26 — No-Op PushEvent / OnEntityWake Decisions & Wake Budget 24
+** Test 3: Opt 26 — No-Op PushEvent / OnEntityWake Decisions
 ** ========================================================================= */
-static void test_opt26_event_wake_skip_and_budget(void)
+static void test_opt26_event_wake_skip(void)
 {
   int stock, fields, listener, empty;
 
@@ -271,59 +271,7 @@ static void test_opt26_event_wake_skip_and_budget(void)
     }
   }
 
-  /* Default Wake FIFO budget = 24 (when budget <= 0) & 1,060-entity burst drain */
-  {
-    SjWakeFifo q;
-    int sim = 1;
-    uint32_t i, g;
-    int fired[1060];
-    int total_fired = 0, frames = 0;
-
-    sj_wake_fifo_init(&q, 0);
-    assert(q.budget == 24);
-    assert(q.active == 1);
-
-    memset(fired, 0, sizeof(fired));
-    sj_wake_fifo_on_frame_begin(&q, &sim);
-    for (i = 0; i < 1060; i++) {
-      uint32_t guid = 200001u + i;
-      int defer = sj_wake_fifo_on_wake(&q, &sim, guid, 1, 0);
-      if (i < 24) {
-        assert(defer == 0);
-        fired[i]++;
-        total_fired++;
-      } else {
-        assert(defer == 1);
-      }
-    }
-    assert(total_fired == 24);
-    assert(q.map_size == 1060u - 24u);
-
-    /* Exempt tag bypasses budget immediately */
-    assert(sj_wake_fifo_on_wake(&q, &sim, 999999u, 1, 1) == 0);
-    assert(!sj_wake_fifo_contains(&q, 999999u));
-
-    /* Drain remaining at 24/frame */
-    while (q.map_size > 0) {
-      int drained = 0;
-      sj_wake_fifo_on_frame_begin(&q, &sim);
-      frames++;
-      while (drained < q.budget && sj_wake_fifo_pop(&q, &g)) {
-        assert(g >= 200001u && g < 200001u + 1060u);
-        fired[g - 200001u]++;
-        total_fired++;
-        drained++;
-      }
-    }
-    assert(total_fired == 1060);
-    assert(frames == 44); /* ceil((1060-24)/24) = ceil(1036/24) = 44 frames */
-    for (i = 0; i < 1060; i++)
-      assert(fired[i] == 1);
-
-    sj_wake_fifo_free(&q);
-  }
-
-  printf("  [PASS] test_opt26_event_wake_skip_and_budget\n");
+  printf("  [PASS] test_opt26_event_wake_skip\n");
 }
 
 /* =========================================================================
@@ -409,7 +357,7 @@ int main(void)
   printf("Running StarveJIT Linux Server Engine Opts Round 6 unit tests...\n");
   test_opt25a_string_hash();
   test_opt25b_rbtree_insert_pos();
-  test_opt26_event_wake_skip_and_budget();
+  test_opt26_event_wake_skip();
   test_opt27_direct_bridge_helpers();
   test_opt28_spawn_bullet_helpers();
   printf("ALL ROUND 6 UNIT TESTS PASSED!\n");

@@ -152,16 +152,47 @@ do
   for i = 1, 200 do locs200[i] = "a" .. i end
   local decl200 = "local " .. table.concat(locs200, ",")
 
-  -- 3a. 200 locals + 48-arg and 49-arg call in .lua source (250..251 slots with LJ_FR2=1).
+  -- 3a. Source must stay below 250 Lua slots. A binary chunk may use all 250.
   for _, k in ipairs({ 48, 49 }) do
     local ones = {}
     for i = 1, k do ones[i] = tostring(i) end
     local src = decl200 .. " = function(...) return select('#', ...), select(" .. k .. ", ...) end\n"
       .. "return a1(" .. table.concat(ones, ",") .. ")"
-    local fn = assert(loadstring(src, "@slots_call_" .. k))
-    local cnt, tailv = fn()
-    assert(cnt == k and tailv == k)
+    local fn, msg = loadstring(src, "@slots_call_" .. k)
+    if k == 48 then
+      local cnt, tailv = fn()
+      assert(cnt == k and tailv == k)
+    else
+      assert(not fn and msg:find("function or expression too complex", 1, true))
+    end
+    local list = decl200 .. "; return {" .. table.concat(ones, ",") .. "}"
+    assert((loadstring(list) ~= nil) == (k == 48))
   end
+
+  -- Native frame links must not reduce the source or .luac register budget.
+  -- The inner calls forward open results (including a nil). Exercise both
+  -- JIT tiers, the reverse dumper, and the forward transpiler.
+  for _, c in ipairs({{0, 127}, {0, 180}, {200, 27}, {200, 48}}) do
+    local decl = c[1] == 0 and "" or decl200 .. ";"
+    local nested = ("tostring("):rep(c[2]) .. "1" .. (")"):rep(c[2])
+    local f = assert(loadstring(decl .. "return " .. nested))
+    assert(f() == "1")
+    assert(assert(loadstring(string.dump(f)))() == "1")
+    assert(assert(loadstring(starvejit.dump(f, true)))() == "1")
+  end
+  local src = decl200 .. ";return " .. ("pass51(7,"):rep(22) .. "..." .. (")"):rep(22)
+  local function pass51(x, ...) assert(x == 7) return ... end
+  local fn = assert(loadstring(src))
+  for _, f in ipairs({fn, assert(loadstring(string.dump(fn)))}) do
+    setfenv(f, {pass51 = pass51})
+    for i = 1, 300 do
+      local a, b, c, d = f(11, nil, i, 42)
+      assert(a == 11 and b == nil and c == i and d == 42)
+      assert(select("#", f()) == 0)
+    end
+  end
+  assert(not loadstring("return " .. ("1,"):rep(249) .. "1"))
+  assert(loadstring("return " .. ("1,"):rep(248) .. "1"))
 
   -- 3b. 200 locals + 49-way concat (249 slots) -> string.dump() lazy scratch registers!
   local cats = {}
@@ -238,12 +269,13 @@ end
 -- 4. LJ_MAX_XLEVEL = 200 syntactic nesting & multi-assignment LHS limits
 -- ============================================================================
 do
-  assert(loadstring(("do "):rep(198) .. ("end "):rep(198)))
-  local f_do, e_do = loadstring(("do "):rep(200) .. ("end "):rep(200))
+  -- The standalone runner has two active C calls at loadstring.
+  assert(loadstring(("do "):rep(197) .. ("end "):rep(197)))
+  local f_do, e_do = loadstring(("do "):rep(198) .. ("end "):rep(198))
   assert(f_do == nil and tostring(e_do):find("too many syntax levels", 1, true))
 
-  assert(loadstring("local x = " .. ("("):rep(197) .. "1" .. (")"):rep(197)))
-  local f_par, e_par = loadstring("local x = " .. ("("):rep(200) .. "1" .. (")"):rep(200))
+  assert(loadstring("local x = " .. ("("):rep(196) .. "1" .. (")"):rep(196)))
+  local f_par, e_par = loadstring("local x = " .. ("("):rep(197) .. "1" .. (")"):rep(197))
   assert(f_par == nil and tostring(e_par):find("too many syntax levels", 1, true))
 
   local lhs198 = {}

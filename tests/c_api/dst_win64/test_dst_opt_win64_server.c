@@ -22,6 +22,7 @@
 #include "luajit.h"
 #include "lj_obj.h"
 #include "sj_dst_opt_win64_server.h"
+#include "sj_dst_win64_rvas.h"
 
 
 #include "server/01_harness_and_core.inc"

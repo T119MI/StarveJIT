@@ -247,7 +247,7 @@ _Static_assert(sizeof(SjMsvcHashedString) == 16, "MSVC HashedString must be 16B"
 
 #define SRV_TAG_HASH_PLATFORM_WALK    0x383225a1u
 
-static const SjWin64EngineRvas *g_srv_rvas = &g_sj_win64_rvas_srv_765779;
+static const SjWin64EngineRvas *g_srv_rvas = &g_sj_win64_rvas_srv_active;
 static uintptr_t                g_srv_base = 0;
 static int                      g_srv_verified = 0;
 static sj_dst_opt_srv_log_fn    g_srv_log = NULL;

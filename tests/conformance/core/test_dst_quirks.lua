@@ -268,10 +268,10 @@ do
   assert(f_ru() == "\n\208\146\209\139")
   local f_sym = assert(loadstring('return "\\/\\.\\ \\%\\s\\d"'))
   assert(f_sym() == "/. %sd")
-  -- Out-of-range decimal escape & malformed \x still error (parse_esc.lua parity)
+  -- Build 765779 treats x, u and z as ordinary escaped letters.
   assert(loadstring('return "\\256"') == nil)
-  assert(loadstring('return "\\xxx"') == nil)
-  assert(assert(loadstring('return "\\79\\126\\x4f\\x7e"'))() == "O~O~")
+  assert(assert(loadstring('return "\\xxx"'))() == "xxx")
+  assert(assert(loadstring('return "\\79\\126\\x4f\\x7e"'))() == "O~x4fx7e")
 end
 
 -- =========================================================================

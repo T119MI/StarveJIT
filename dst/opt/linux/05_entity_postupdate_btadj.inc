@@ -575,12 +575,21 @@ static int install_opt_empu_headless(int ok_pu)
   static const uint8_t p_foll_pu[16] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x55,0x53,0x48,0x83,0xec,0x78,0x64,0x48
   };
+#if SJ_DST_TARGET_BUILD_NUM >= 768513
+  static const uint8_t p_getst[11] = {
+    0xf3,0x0f,0x1e,0xfa, 0xf2,0xff,0x25,0x85,0x64,0x4e,0x00
+  };
+  static const uint8_t p_rel[11] = {
+    0xf3,0x0f,0x1e,0xfa, 0xf2,0xff,0x25,0x3d,0x6d,0x4e,0x00
+  };
+#else
   static const uint8_t p_getst[11] = {
     0xf3,0x0f,0x1e,0xfa, 0xf2,0xff,0x25,0x9d,0x34,0x4e,0x00
   };
   static const uint8_t p_rel[11] = {
     0xf3,0x0f,0x1e,0xfa, 0xf2,0xff,0x25,0x4d,0x3d,0x4e,0x00
   };
+#endif
   void *o_snd = NULL;
 
   if (!opt_verify_bytes(DST_OFF_FOLLOWER_POSTUPDATE, p_foll_pu, sizeof(p_foll_pu), "follower_pu") ||
@@ -1128,8 +1137,6 @@ static int              g_em_clear_hooked    = 0;
 
 static void sj_awake_on_em_destroy(void *mgr);
 static void sj_awake_on_em_clear(void *mgr);
-static void sj_wake_on_em_clear(void *mgr);
-static void sj_wake_on_em_destroy(void *mgr);
 
 #ifndef STARVEJIT_OPT_UNIT_TEST
 typedef struct SjSpatialCell {
@@ -1292,8 +1299,8 @@ SJ_OPT_API void *sj_sh_rbtree_find_ptr(void *header, const void *key,
   return p;
 }
 
-/* Opt 61C-2: O(1) swap-with-last erase from an order-invariant SpatialHash cell vector. */
-SJ_OPT_API int sj_sh_cell_swap_erase(void **beg, void ***io_end, const void *target)
+/* Opt 61C-2: Preserve scan order for equal-distance FindEntities results. */
+SJ_OPT_API int sj_sh_cell_erase(void **beg, void ***io_end, const void *target)
 {
   void **e;
   void **p;
@@ -1306,7 +1313,7 @@ SJ_OPT_API int sj_sh_cell_swap_erase(void **beg, void ***io_end, const void *tar
     if (*p == target) {
       e--;
       if (p != e)
-        *p = *e;
+        memmove(p, p + 1, (size_t)(e - p) * sizeof(*p));
       *io_end = e;
       return 1;
     }
@@ -1553,7 +1560,7 @@ static void sj_sh_update_pos_hook(void *sh, void *ent, const float *pos)
             : (SjSpatialCell *)(uintptr_t)sj_sh_cell_mru_find(
                   &g_sh_cell_mru, sh, beg, end, cx, cz);
         if (old_cell && new_cell) {
-          (void)sj_sh_cell_swap_erase(old_cell->begin, &old_cell->end, ent);
+          (void)sj_sh_cell_erase(old_cell->begin, &old_cell->end, ent);
           if (new_cell->end < new_cell->cap) {
             *new_cell->end++ = ent;
           } else {
@@ -1622,7 +1629,6 @@ typedef struct SjFlushWakeBatch {
   int ew_recheck;
   int pw_recheck;
   int es_recheck;
-  int heavy_frame_hit;
 } SjFlushWakeBatch;
 
 static SjFlushWakeBatch *g_flush_wake_batch = NULL;
@@ -1730,7 +1736,6 @@ static void sj_em_dtor_hook(void *mgr)
   memset(&g_sh_cell_ht64, 0, sizeof(g_sh_cell_ht64));
   sj_awake_on_em_destroy(mgr);
   sj_comp_awake_clear_all();
-  sj_wake_on_em_destroy(mgr);
   sj_addnet_on_em_reset(mgr);
   sj_cli_cmask_cache_reset_global();
   g_orig_em_dtor(mgr);
@@ -1751,7 +1756,6 @@ static void sj_em_del_dtor_hook(void *mgr)
   memset(&g_sh_cell_ht64, 0, sizeof(g_sh_cell_ht64));
   sj_awake_on_em_destroy(mgr);
   sj_comp_awake_clear_all();
-  sj_wake_on_em_destroy(mgr);
   sj_addnet_on_em_reset(mgr);
   sj_cli_cmask_cache_reset_global();
   g_orig_em_del_dtor(mgr);
@@ -1805,7 +1809,6 @@ static void sj_em_clear_hook(void *mgr)
   memset(&g_sh_cell_ht64, 0, sizeof(g_sh_cell_ht64));
   sj_awake_on_em_clear(mgr);
   sj_comp_awake_clear_all();
-  sj_wake_on_em_clear(mgr);
   sj_addnet_on_em_reset(mgr);
   sj_cli_cmask_cache_reset_global();
   g_orig_em_clear(mgr);

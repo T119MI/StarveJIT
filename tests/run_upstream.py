@@ -10,6 +10,8 @@ Runs the vendored official LuaJIT/LuaJIT-test-cleanup suite
   - Explicit per-test skip lists where EVERY skipped test has a documented
     one-line reason tied to an intentional StarveJIT Lua 5.1 parity design
     choice or an unbuilt native C/C++ test module.
+  - Executed LuaJIT extension cases with specific expected Lua 5.1 errors.
+    Unexpected passes, missing cases and other errors fail the run.
 """
 
 import json
@@ -32,14 +34,22 @@ INDEXED_SKIPS = {
         "StarveJIT emits Lua 5.1 \\x1bLuaQ bytecode instead of \\x1bLJ; double round-trip (d2 == d3) re-translates bytecode and is not byte-identical.",
     "lib/contents.lua --- base":
         "StarveJIT intentionally exposes `starvejit` instead of `jit` in _G for anti-LuaJIT stealth.",
-    "lib/contents.lua --- pre-5.2 table":
-        "StarveJIT (LuaJIT 2.1 rolling) provides `table.move`, which post-dates LuaJIT-test-cleanup's pre-5.2 table key allowlist.",
     "lib/contents.lua --- package.loaded":
         "StarveJIT registers `starvejit` and `starvejit.opt` in package.loaded instead of `jit` / `jit.opt` for stealth.",
     "bc/constov.lua --- float":
         "StarveJIT intentionally extends constant pools past 65,536 (262,144+ constants, PR-2), so 65,537 float constants do not overflow.",
     "bc/constov.lua --- int":
         "StarveJIT intentionally extends constant pools past 65,536 (262,144+ constants, PR-2), so 65,537 string constants do not overflow.",
+}
+
+# These LuaJIT-specific tests require semantics rejected by stock DST 765779.
+# Run them and verify the observed incompatibility, failing on any other error
+# or an unexpected pass. The matching 5.1 cases live in conformance/.
+DST_DIFFERENCES = {
+    "lib/string/format/num.lua --- assorted %a": "invalid option '%a' to 'format'",
+    "lib/string/format/num.lua --- big f": "invalid option '%F' to 'format'",
+    "lib/coroutine/yield.lua --- cofunc": "FAIL resume pcall",
+    "lib/coroutine/yield.lua --- assorted": "bad result: [1] = 99 (should be: 42)",
 }
 
 # Documented skips among standalone tests/upstream/luajit/misc/*.lua scripts.
@@ -56,6 +66,12 @@ MISC_SKIPS = {
         "Requires global FFI (`require('ffi')` and 64-bit ULL literals); StarveJIT isolates FFI and LL/ULL/i literals to DST plugin imports only.",
     "misc/hook_record.lua":
         "StarveJIT intentionally suppresses JIT recording (DISPMODE_JIT) while any debug.sethook mask is active for 100% Lua 5.1 hook fidelity.",
+}
+
+MISC_DIFFERENCES = {
+    "misc/coro_yield.lua": "FAIL resume pcall",
+    "misc/parse_esc.lua": "parse_esc.lua:2: assertion failed!",
+    "misc/parse_misc.lua": "'<name>' expected near '\\xc3'",
 }
 
 EXTRA_STANDALONE = [
@@ -89,11 +105,16 @@ def run_indexed_suite(label: str, sj_flags: list[str], test_args: list[str],
         skip_entries.append(f"  [{lua_escape(key)}] = {lua_escape(reason)},")
     skip_table_lua = "{\n" + "\n".join(skip_entries) + "\n}"
 
+    differences = ", ".join(
+        f"[{lua_escape(key)}] = {lua_escape(value)}"
+        for key, value in DST_DIFFERENCES.items()
+    )
     args_lua = ", ".join(lua_escape(a) for a in test_args)
     driver = (
         JIT_SHIM_LUA
         + f"""
 local _SJ_SKIPS = {skip_table_lua}
+local _SJ_DIFFERENCES = {{{differences}}}
 local _sj_orig_write = io.write
 local _sj_orig_xpcall = xpcall
 local _sj_in_test = false
@@ -139,6 +160,15 @@ xpcall = function(fn, errh, ...)
     _sj_in_test = true
     local res = {{ _sj_orig_xpcall(fn, errh, ...) }}
     _sj_in_test = false
+    local expected = _SJ_DIFFERENCES[id]
+    if expected then
+      _SJ_DIFFERENCES[id] = nil
+      if res[1] then return false, "Unexpected LuaJIT semantics in " .. id end
+      if tostring(res[2]):find(expected, 1, true) then
+        _sj_orig_write("  [DST 5.1] ", id, " -- ", expected, "\\n")
+        return true
+      end
+    end
     if not res[1] then
       _sj_orig_write("  [FAIL] ", id, "\\n")
     end
@@ -149,6 +179,7 @@ end
 
 local _sj_chunk = assert(loadfile({lua_escape(TEST_LUA)}))
 _sj_chunk({args_lua})
+for id in pairs(_SJ_DIFFERENCES) do error("Missing upstream case " .. id) end
 _sj_orig_write("__SJ_SKIP_SUMMARY__:", _sj_skip_count, "\\n")
 for id in pairs(_SJ_SKIPS) do
   if not _sj_skipped[id] then
@@ -194,7 +225,7 @@ end
             f"passed={passed_reported}, failed={failed_reported})"
         )
 
-    actual_passed = passed_reported - skipped
+    actual_passed = passed_reported - skipped - len(DST_DIFFERENCES)
     if unmatched_skips:
         raise RuntimeError(
             f"Upstream indexed suite [{label}] has stale skip entries: {unmatched_skips}"
@@ -202,7 +233,7 @@ end
 
     print(
         f"  [PASS] {label}: {actual_passed} passed, {skipped} skipped, 0 failed "
-        f"(total {actual_passed + skipped})"
+        f"and {len(DST_DIFFERENCES)} expected Lua 5.1 differences"
     )
     return actual_passed, skipped, 0
 
@@ -218,6 +249,9 @@ def run_standalone_tests(timeout_per_file: int = 20):
     passed = 0
     skipped = 0
     failed = []
+    missing = sorted(MISC_DIFFERENCES.keys() - set(all_files))
+    if missing:
+        raise RuntimeError(f"Missing standalone cases: {missing}")
     matched_skips = set()
 
     for rel in all_files:
@@ -237,9 +271,13 @@ def run_standalone_tests(timeout_per_file: int = 20):
             [SJ, "-e", driver],
             capture_output=True,
             text=True,
+            errors="backslashreplace",  # A rejected UTF-8 identifier reports its first byte.
             timeout=timeout_per_file,
         )
-        if res.returncode == 0:
+        expected = MISC_DIFFERENCES.get(rel)
+        if expected and res.returncode == 1 and expected in res.stderr:
+            print(f"  [DST 5.1] {rel} -- {res.stderr.splitlines()[0]}")
+        elif res.returncode == 0 and not expected:
             passed += 1
         else:
             failed.append((rel, res.returncode, res.stdout, res.stderr))
@@ -261,7 +299,8 @@ def run_standalone_tests(timeout_per_file: int = 20):
 
     print(
         f"  [PASS] standalone (misc/ + lib/table/misc.lua + unportable/math_special.lua): "
-        f"{passed} passed, {skipped} skipped, 0 failed (total {passed + skipped})"
+        f"{passed} passed, {skipped} skipped, "
+        f"{len(MISC_DIFFERENCES)} expected Lua 5.1 differences, 0 failed (total {len(all_files)})"
     )
     return passed, skipped, 0
 
@@ -301,7 +340,7 @@ def main():
     total_fail = f_jit + f_int + f_misc
     print(
         f"=== UPSTREAM SUITE SUMMARY: {total_pass} passed, {total_skip} skipped, "
-        f"{total_fail} failed (JIT indexed: {p_jit}P/{s_jit}S, "
+        f"{2 * len(DST_DIFFERENCES) + len(MISC_DIFFERENCES)} expected Lua 5.1 differences, {total_fail} failed (JIT indexed: {p_jit}P/{s_jit}S, "
         f"interp indexed: {p_int}P/{s_int}S, standalone: {p_misc}P/{s_misc}S) ==="
     )
 

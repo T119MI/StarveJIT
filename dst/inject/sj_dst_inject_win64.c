@@ -48,73 +48,20 @@
 #include "lualib.h"
 #include "luajit.h"
 #include "sj_dst_bindings.h"
+#include "sj_dst_env.h"
 #include "sj_dst_plugins.h"
 #include "sj_dst_opt_win64.h"
 #include "sj_dst_opt_win64_server.h"
 #include "sj_dst_win64_rvas.h"
-#include "dbghelp_proxy.h"
 #include "sj_reporter_win64.h"
 #ifdef STARVEJIT_ORACLE_TRACE
 #include "sj_dst_oracle_sj.h"
-#define DST_WIN_RVA_LL_REQUIRE_CLI 0x49a580UL
-#define DST_WIN_RVA_LL_REQUIRE_SRV 0x433710UL
 #endif
+#include "../builds/active_win64_hooks.inc"
 
-/* --- Lazy-forwarding proxy for real system32\dbghelp.dll ----------------- */
+extern HMODULE sj_dst_win64_module;
 
-void *g_dbghelp_procs[SJ_DBGHELP_NUM_EXPORTS] = { 0 };
-static HMODULE volatile g_real_dbghelp = NULL;
-static HMODULE g_self_module = NULL;
-
-void *sj_resolve_dbghelp(uint32_t idx)
-{
-  HMODULE mod;
-  FARPROC fn;
-
-  if (idx >= SJ_DBGHELP_NUM_EXPORTS)
-    return NULL;
-
-  mod = (HMODULE)g_real_dbghelp;
-  if (!mod) {
-    char sysdir[MAX_PATH];
-    char path[MAX_PATH + 32];
-    UINT n = GetSystemDirectoryA(sysdir, (UINT)sizeof(sysdir));
-    if (n == 0 || n >= sizeof(sysdir) - 16)
-      return NULL;
-    snprintf(path, sizeof(path), "%s\\dbghelp.dll", sysdir);
-    HMODULE loaded = LoadLibraryA(path);
-    if (!loaded)
-      return NULL;
-    if (loaded == g_self_module) {
-      /* Guard against self-recursion if system32 resolves back to this proxy. */
-      FreeLibrary(loaded);
-      return NULL;
-    }
-    HMODULE prev = (HMODULE)InterlockedCompareExchangePointer(
-        (PVOID volatile *)&g_real_dbghelp, loaded, NULL);
-    if (prev != NULL) {
-      FreeLibrary(loaded);
-      mod = prev;
-    } else {
-      mod = loaded;
-    }
-  }
-
-  fn = GetProcAddress(mod, g_dbghelp_names[idx]);
-  if (fn) {
-    HMODULE fn_mod = NULL;
-    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           (LPCSTR)(uintptr_t)fn, &fn_mod) &&
-        fn_mod == g_self_module) {
-      return NULL;
-    }
-    InterlockedExchangePointer(&g_dbghelp_procs[idx], (PVOID)fn);
-  }
-  return (void *)fn;
-}
-
-/* --- Target binary profiles (DST build 765779, Windows x86-64) ----------- */
+/* --- Target binary profiles (Windows x86-64) ---------------------------- */
 
 typedef struct DstProfile {
   const char *name;
@@ -131,36 +78,9 @@ typedef struct DstProfile {
   uintptr_t off_updategc_collect_ret;
 } DstProfile;
 
-static const DstProfile g_profiles[] = {
-  {
-    "DST Client x64 (build 765779)",
-    1,
-    0x6b0f537aU,
-    0x00773000U,
-    0x004acb7cU,
-    0x3d2b80UL,  /* klei_srand (PCG32 TLS) */
-    0x3d29c0UL,  /* klei_rand  (PCG32 TLS) */
-    0x4d5ab8UL,  /* simluaproxy.cpp literal */
-    0x4ba000UL,  /* .rdata RVA */
-    0x0eff4fUL,  /* .rdata VirtualSize */
-    0x483da0UL,  /* lua_gc */
-    0x10181bUL   /* cSimulation::UpdateGC LUA_GCCOLLECT return RVA */
-  },
-  {
-    "DST Dedicated Server x64 (build 765779)",
-    0,
-    0x6b0f53a4U,
-    0x006d4000U,
-    0x0043a0acU,
-    0x36b8b0UL,  /* klei_srand (PCG32 TLS) */
-    0x36b6f0UL,  /* klei_rand  (PCG32 TLS) */
-    0x45df30UL,  /* simluaproxy.cpp literal */
-    0x447000UL,  /* .rdata RVA */
-    0x0ccb07UL,  /* .rdata VirtualSize */
-    0x41cf20UL,  /* lua_gc */
-    0x0f3f9bUL   /* cSimulation::UpdateGC LUA_GCCOLLECT return RVA */
-  }
-};
+#define SJ_EMIT_WIN64_PROFILES 1
+#include "../builds/active_win64_hooks.inc"
+#undef SJ_EMIT_WIN64_PROFILES
 
 static uintptr_t g_exe_base = 0;
 static uintptr_t g_tramp_base = 0;
@@ -298,18 +218,6 @@ static void sj_warn_if_coloaded_luajit2(const char *phase)
   }
 }
 
-static int sj_env_is_true(const char *name)
-{
-  const char *v = getenv(name);
-  return (v && v[0] != '\0' && strcmp(v, "0") != 0);
-}
-
-static int sj_env_is_false(const char *name)
-{
-  const char *v = getenv(name);
-  return (v && strcmp(v, "0") == 0);
-}
-
 /* --- Klei custom wrappers ------------------------------------------------ */
 
 static void sj_build_win64_patches(int is_client, char *buf, size_t sz)
@@ -341,14 +249,13 @@ static void sj_build_win64_patches(int is_client, char *buf, size_t sz)
 static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
 {
   lua_State *L = NULL;
-  const char *jit_env = getenv("STARVEJIT_DST_JIT");
-  int jit_on = !jit_env || strcmp(jit_env, "0") != 0;
+  int jit_on = !sj_env_is_false("STARVEJIT_DST_JIT");
   int own_alloc = !sj_env_is_false("STARVEJIT_DST_OWN_ALLOC");
   int auto_gc = sj_env_is_true("STARVEJIT_DST_AUTO_GC");
   char patches[128];
   sj_build_win64_patches(g_profile ? g_profile->is_client : 0, patches, sizeof(patches));
   sj_report_start(g_profile ? g_profile->is_client : 0, jit_on, own_alloc, auto_gc,
-                  g_exe_base, (uintptr_t)g_self_module,
+                  g_exe_base, (uintptr_t)sj_dst_win64_module,
                   g_tramp_base, g_tramp_size, patches);
 
   if (g_dst_debug)
@@ -387,12 +294,12 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
     sj_dst_opt_win64_server_register_direct(L);
 #endif
 
-  if (L && !sj_env_is_true("STARVEJIT_DST_AUTO_GC")) {
+  if (L && !auto_gc) {
     /* Mirror Klei's persistent L+0xc0 == 0 default (auto-GC disabled unless
        lua_gc(L, 8, 1) / -alternate_gc is requested). */
     starvejit_gc_set_auto(L, 0);
   }
-  if (L && jit_env && strcmp(jit_env, "0") == 0) {
+  if (L && !jit_on) {
     luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
   }
 #ifdef STARVEJIT_ORACLE_TRACE
@@ -681,7 +588,7 @@ static void sj_dst_openlibs(lua_State *L)
   lua_CFunction dst_open_package = (lua_CFunction)(g_exe_base + g_rvas->stdlib.luaopen_package);
   lua_CFunction dst_db_errorfb = (lua_CFunction)(g_exe_base + g_rvas->stdlib.db_errorfb);
   sj_dst_loadfile_fn dst_lual_loadfile = (sj_dst_loadfile_fn)(g_exe_base + g_rvas->stdlib.lual_loadfile);
-  const char *jit_env = getenv("STARVEJIT_DST_JIT");
+  int jit_off = sj_env_is_false("STARVEJIT_DST_JIT");
 
   if (g_dst_debug)
     sj_log("sj_dst_openlibs(L=%p)", (void *)L);
@@ -746,7 +653,7 @@ static void sj_dst_openlibs(lua_State *L)
   sj_dst_plugins_set_preload_cb(sj_win64_plugin_preload_cb);
   sj_dst_plugins_init(L, g_profile ? g_profile->is_client : 0, sj_plugin_log_cb);
 
-  if (jit_env && strcmp(jit_env, "0") == 0) {
+  if (jit_off) {
     luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
   }
 #ifdef STARVEJIT_HAS_DIRECT_REENTRY_CB
@@ -916,202 +823,9 @@ typedef struct WinHookEntry {
   const char *name;
 } WinHookEntry;
 
-static const WinHookEntry g_hooks_765779[] = {
-  /* DST C++ helpers touching PUC-Rio Lua 5.1 internals */
-  { 0x129f80, 0x11cec0, {0x88, 0x91, 0xc1, 0x00}, (void *)sj_dst_set_io_sandboxed,       "dst_set_io_sandboxed" },
-  { 0x139940, 0x129010, {0x40, 0x53, 0x48, 0x83}, (void *)sj_dst_register_debug_getsize, "dst_register_debug_getsize" },
-
-  /* DST native C++ cProfiler::Push / cProfiler::Pop (also covers cScopedProfile & TheSim:ProfilerPush/Pop) */
-  { 0x3cb200, 0x364700, {0x40, 0x55, 0x56, 0x41}, (void *)sj_dst_prof_push,              "dst_profiler_push" },
-  { 0x3cb410, 0x364910, {0x40, 0x57, 0x48, 0x83}, (void *)sj_dst_prof_pop,               "dst_profiler_pop" },
-
-  /* lapi.obj */
-  { 0x482b00, 0x41bc80, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_checkstack,        "lua_checkstack" },
-  { 0x482ba0, 0x41bd20, {0x4c, 0x8b, 0xda, 0x4c}, (void *)lua_xmove,             "lua_xmove" },
-  { 0x482c10, 0x41bd90, {0x4c, 0x8b, 0x41, 0x20}, (void *)sj_dst_atpanic_hook,   "lua_atpanic" },
-  { 0x482c30, 0x41bdb0, {0x40, 0x53, 0x48, 0x83}, (void *)lua_newthread,         "lua_newthread" },
-  { 0x482c80, 0x41be00, {0x48, 0x8b, 0x41, 0x10}, (void *)lua_gettop,            "lua_gettop" },
-  { 0x482c90, 0x41be10, {0x4c, 0x8b, 0xc1, 0x85}, (void *)lua_settop,            "lua_settop" },
-  { 0x482cf0, 0x41be70, {0x48, 0x83, 0xec, 0x28}, (void *)lua_remove,            "lua_remove" },
-  { 0x482d40, 0x41bec0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_insert,            "lua_insert" },
-  { 0x482da0, 0x41bf20, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_replace,           "lua_replace" },
-  { 0x482e70, 0x41bff0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_pushvalue,         "lua_pushvalue" },
-  { 0x482ea0, 0x41c020, {0x48, 0x83, 0xec, 0x28}, (void *)lua_type,              "lua_type" },
-  { 0x482ed0, 0x41c050, {0x83, 0xfa, 0xff, 0x75}, (void *)lua_typename,          "lua_typename" },
-  { 0x482ef0, 0x41c070, {0x48, 0x83, 0xec, 0x28}, (void *)lua_iscfunction,       "lua_iscfunction" },
-  { 0x482f20, 0x41c0a0, {0x48, 0x83, 0xec, 0x38}, (void *)lua_isnumber,          "lua_isnumber" },
-  { 0x482f50, 0x41c0d0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_isstring,          "lua_isstring" },
-  { 0x482f90, 0x41c110, {0x40, 0x53, 0x48, 0x83}, (void *)lua_rawequal,          "lua_rawequal" },
-  { 0x482fe0, 0x41c160, {0x40, 0x53, 0x48, 0x83}, (void *)lua_equal,             "lua_equal" },
-  { 0x483040, 0x41c1c0, {0x40, 0x53, 0x48, 0x83}, (void *)lua_lessthan,          "lua_lessthan" },
-  { 0x483090, 0x41c210, {0x48, 0x83, 0xec, 0x38}, (void *)lua_tonumber,          "lua_tonumber" },
-  { 0x4830d0, 0x41c250, {0x48, 0x83, 0xec, 0x38}, (void *)lua_tointeger,         "lua_tointeger" },
-  { 0x483100, 0x41c280, {0x48, 0x83, 0xec, 0x28}, (void *)lua_toboolean,         "lua_toboolean" },
-  { 0x483130, 0x41c2b0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_tolstring,         "lua_tolstring" },
-  { 0x4831e0, 0x41c360, {0x40, 0x53, 0x48, 0x83}, (void *)lua_objlen,            "lua_objlen" },
-  { 0x483260, 0x41c3e0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_tocfunction,       "lua_tocfunction" },
-  { 0x483290, 0x41c410, {0x48, 0x83, 0xec, 0x28}, (void *)lua_touserdata,        "lua_touserdata" },
-  { 0x4832d0, 0x41c450, {0x48, 0x83, 0xec, 0x28}, (void *)lua_tothread,          "lua_tothread" },
-  { 0x4832f0, 0x41c470, {0x48, 0x83, 0xec, 0x28}, (void *)lua_topointer,         "lua_topointer" },
-  { 0x483360, 0x41c4e0, {0x48, 0x8b, 0x41, 0x10}, (void *)lua_pushnil,           "lua_pushnil" },
-  { 0x483380, 0x41c500, {0x48, 0x8b, 0x41, 0x10}, (void *)lua_pushnumber,        "lua_pushnumber" },
-  { 0x4833a0, 0x41c520, {0x48, 0x8b, 0x41, 0x10}, (void *)lua_pushinteger,       "lua_pushinteger" },
-  { 0x4833c0, 0x41c540, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_pushlstring,       "lua_pushlstring" },
-  { 0x483430, 0x41c5b0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_pushstring,        "lua_pushstring" },
-  { 0x483480, 0x41c600, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_pushvfstring,      "lua_pushvfstring" },
-  { 0x4834e0, 0x41c660, {0x48, 0x89, 0x54, 0x24}, (void *)lua_pushfstring,       "lua_pushfstring" },
-  { 0x483530, 0x41c6b0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_pushcclosure,      "lua_pushcclosure" },
-  { 0x483610, 0x41c790, {0x4c, 0x8b, 0x41, 0x10}, (void *)lua_pushboolean,       "lua_pushboolean" },
-  { 0x483630, 0x41c7b0, {0x48, 0x8b, 0x41, 0x10}, (void *)lua_pushlightuserdata, "lua_pushlightuserdata" },
-  { 0x483650, 0x41c7d0, {0x48, 0x8b, 0x41, 0x10}, (void *)lua_pushthread,        "lua_pushthread" },
-  { 0x483680, 0x41c800, {0x48, 0x83, 0xec, 0x28}, (void *)lua_gettable,          "lua_gettable" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x4836b0, 0x41c830, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_trace_lua_getfield, "lua_getfield" },
-#else
-  { 0x4836b0, 0x41c830, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_getfield,          "lua_getfield" },
-#endif
-  { 0x483720, 0x41c8a0, {0x40, 0x53, 0x48, 0x83}, (void *)lua_rawget,            "lua_rawget" },
-  { 0x483760, 0x41c8e0, {0x40, 0x53, 0x48, 0x83}, (void *)lua_rawgeti,           "lua_rawgeti" },
-  { 0x4837a0, 0x41c920, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_createtable,       "lua_createtable" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x483810, 0x41c990, {0x48, 0x83, 0xec, 0x28}, (void *)sj_trace_lua_getmetatable, "lua_getmetatable" },
-  { 0x483870, 0x41c9f0, {0x48, 0x83, 0xec, 0x28}, (void *)sj_trace_lua_getfenv,      "lua_getfenv" },
-#else
-  { 0x483810, 0x41c990, {0x48, 0x83, 0xec, 0x28}, (void *)lua_getmetatable,      "lua_getmetatable" },
-  { 0x483870, 0x41c9f0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_getfenv,           "lua_getfenv" },
-#endif
-  { 0x4838f0, 0x41ca70, {0x40, 0x53, 0x48, 0x83}, (void *)lua_settable,          "lua_settable" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x483920, 0x41caa0, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_trace_lua_setfield, "lua_setfield" },
-#else
-  { 0x483920, 0x41caa0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_setfield,          "lua_setfield" },
-#endif
-  { 0x4839a0, 0x41cb20, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_rawset,            "lua_rawset" },
-  { 0x483a20, 0x41cba0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_rawseti,           "lua_rawseti" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x483aa0, 0x41cc20, {0x40, 0x53, 0x48, 0x83}, (void *)sj_trace_lua_setmetatable, "lua_setmetatable" },
-  { 0x483b60, 0x41cce0, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_trace_lua_setfenv,      "lua_setfenv" },
-  { 0x483c00, 0x41cd80, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_trace_lua_call,         "lua_call" },
-#else
-  { 0x483aa0, 0x41cc20, {0x40, 0x53, 0x48, 0x83}, (void *)lua_setmetatable,      "lua_setmetatable" },
-  { 0x483b60, 0x41cce0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_setfenv,           "lua_setfenv" },
-  { 0x483c00, 0x41cd80, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_call,              "lua_call" },
-#endif
-  { 0x483c60, 0x41cde0, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_pcall_hook,     "lua_pcall" },
-  { 0x483cf0, 0x41ce70, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_load_hook,      "lua_load" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x483d40, 0x41cec0, {0x48, 0x83, 0xec, 0x38}, (void *)sj_trace_lua_dump,     "lua_dump" },
-#else
-  { 0x483d40, 0x41cec0, {0x48, 0x83, 0xec, 0x38}, (void *)lua_dump,              "lua_dump" },
-#endif
-  { 0x483d90, 0x41cf10, {0x0f, 0xb6, 0x41, 0x0a}, (void *)lua_status,            "lua_status" },
-  { 0x483da0, 0x41cf20, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_gc,             "lua_gc" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x483f60, 0x41d0e0, {0x48, 0x83, 0xec, 0x28}, (void *)sj_trace_lua_error,    "lua_error" },
-#else
-  { 0x483f60, 0x41d0e0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_error,             "lua_error" },
-#endif
-  { 0x483f70, 0x41d0f0, {0x40, 0x53, 0x48, 0x83}, (void *)lua_next,              "lua_next" },
-  { 0x483fb0, 0x41d130, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_concat,            "lua_concat" },
-  { 0x484050, 0x41d1d0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_newuserdata,       "lua_newuserdata" },
-  { 0x4840d0, 0x41d250, {0x48, 0x83, 0xec, 0x28}, (void *)lua_getupvalue,        "lua_getupvalue" },
-  { 0x484160, 0x41d2e0, {0x40, 0x57, 0x48, 0x83}, (void *)lua_setupvalue,        "lua_setupvalue" },
-  { 0x4842d0, 0x41d450, {0x48, 0x89, 0x5c, 0x24}, (void *)starvejit_setfuncsource, "lua_setfuncsource" },
-  { 0x484340, 0x41d4c0, {0x48, 0x83, 0xec, 0x28}, (void *)starvejit_getfuncsource, "lua_getfuncsource" },
-
-  /* lauxlib.obj (excluding Klei's VFS luaL_loadfile and static tag_error) */
-  { 0x484380, 0x41d500, {0x40, 0x53, 0x48, 0x81}, (void *)luaL_where,            "luaL_where" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x484410, 0x41d590, {0x48, 0x89, 0x54, 0x24}, (void *)sj_trace_lual_error,   "luaL_error" },
-#else
-  { 0x484410, 0x41d590, {0x48, 0x89, 0x54, 0x24}, (void *)luaL_error,            "luaL_error" },
-#endif
-  { 0x484470, 0x41d5f0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_newmetatable,     "luaL_newmetatable" },
-  { 0x4844f0, 0x41d670, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checkstack,       "luaL_checkstack" },
-  { 0x484530, 0x41d6b0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_getmetafield,     "luaL_getmetafield" },
-  { 0x4845b0, 0x41d730, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_callmeta,         "luaL_callmeta" },
-  { 0x484630, 0x41d7b0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_findtable,        "luaL_findtable" },
-  { 0x484810, 0x41d990, {0x40, 0x57, 0x48, 0x83}, (void *)luaL_prepbuffer,       "luaL_prepbuffer" },
-  { 0x484870, 0x41d9f0, {0x4d, 0x85, 0xc0, 0x0f}, (void *)luaL_addlstring,       "luaL_addlstring" },
-  { 0x484910, 0x41da90, {0x40, 0x57, 0x48, 0x83}, (void *)luaL_pushresult,       "luaL_pushresult" },
-  { 0x484960, 0x41dae0, {0x48, 0x89, 0x74, 0x24}, (void *)luaL_addvalue,         "luaL_addvalue" },
-  { 0x484a20, 0x41dba0, {0x48, 0x8d, 0x42, 0x18}, (void *)luaL_buffinit,         "luaL_buffinit" },
-  { 0x484a40, 0x41dbc0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_ref,              "luaL_ref" },
-  { 0x484b10, 0x41dc90, {0x45, 0x85, 0xc0, 0x78}, (void *)luaL_unref,            "luaL_unref" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x484ee0, 0x41e060, {0x48, 0x83, 0xec, 0x38}, (void *)sj_trace_lual_loadbuffer, "luaL_loadbuffer" },
-  { 0x484f10, 0x41e090, {0x40, 0x57, 0x48, 0x83}, (void *)sj_trace_lual_loadstring, "luaL_loadstring" },
-#else
-  { 0x484ee0, 0x41e060, {0x48, 0x83, 0xec, 0x38}, (void *)sj_dst_loadbuffer_hook,  "luaL_loadbuffer" },
-  { 0x484f10, 0x41e090, {0x40, 0x57, 0x48, 0x83}, (void *)sj_dst_loadstring_hook,  "luaL_loadstring" },
-#endif
-  { 0x484f60, 0x41e0e0, {0x40, 0x53, 0x55, 0x41}, (void *)luaL_argerror,         "luaL_argerror" },
-  { 0x4850e0, 0x41e260, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checkudata,       "luaL_checkudata" },
-  { 0x4851a0, 0x41e320, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checktype,        "luaL_checktype" },
-  { 0x4851e0, 0x41e360, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checkany,         "luaL_checkany" },
-  { 0x485220, 0x41e3a0, {0x48, 0x89, 0x6c, 0x24}, (void *)luaL_checklstring,     "luaL_checklstring" },
-  { 0x4852b0, 0x41e430, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_optlstring,       "luaL_optlstring" },
-  { 0x485330, 0x41e4b0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checknumber,      "luaL_checknumber" },
-  { 0x485390, 0x41e510, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_optnumber,        "luaL_optnumber" },
-  { 0x485400, 0x41e580, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checkinteger,     "luaL_checkinteger" },
-  { 0x485450, 0x41e5d0, {0x48, 0x89, 0x74, 0x24}, (void *)starvejit_dst_checkboolean, "luaL_checkboolean" },
-  { 0x4854d0, 0x41e650, {0x48, 0x89, 0x5c, 0x24}, (void *)starvejit_dst_optboolean,   "luaL_optboolean" },
-  { 0x485520, 0x41e6a0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_optinteger,       "luaL_optinteger" },
-  { 0x485590, 0x41e710, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_openlib,          "luaL_openlib" },
-  { 0x485710, 0x41e890, {0x4c, 0x8b, 0xdc, 0x48}, (void *)luaL_gsub,             "luaL_gsub" },
-  { 0x485b70, 0x41ecf0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checkoption,      "luaL_checkoption" },
-  { 0x485c30, 0x41edb0, {0x45, 0x33, 0xc9, 0xe9}, (void *)luaL_register,         "luaL_register" },
-
-  /* lgc.obj */
-  { 0x486fc0, 0x420150, {0xf3, 0x0f, 0x11, 0x05}, (void *)sj_dst_set_gc_time_budget, "lua_set_gc_time_budget" },
-
-  /* ldebug.obj */
-  { 0x485c90, 0x41ee10, {0x41, 0x8b, 0xc0, 0x48}, (void *)lua_sethook,           "lua_sethook" },
-  { 0x485cd0, 0x41ee50, {0x0f, 0xb6, 0x41, 0x64}, (void *)lua_gethookmask,       "lua_gethookmask" },
-  { 0x485ce0, 0x41ee70, {0x4c, 0x8b, 0x49, 0x28}, (void *)lua_getstack,          "lua_getstack" },
-  { 0x485e10, 0x41efa0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_getlocal,          "lua_getlocal" },
-  { 0x485e80, 0x41f010, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_setlocal,          "lua_setlocal" },
-  { 0x486d40, 0x41fed0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_getinfo,           "lua_getinfo" },
-
-  /* ldo.obj */
-  { 0x489390, 0x422520, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_yield,             "lua_yield" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x489ac0, 0x422c50, {0x40, 0x53, 0x48, 0x83}, (void *)sj_trace_lua_resume,   "lua_resume" },
-#else
-  { 0x489ac0, 0x422c50, {0x40, 0x53, 0x48, 0x83}, (void *)lua_resume,            "lua_resume" },
-#endif
-
-  /* lstate.obj & linit.obj */
-  { 0x48a060, 0x4231f0, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_newstate,       "lua_newstate" },
-  { 0x48a240, 0x4233d0, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_lua_close,      "lua_close" },
-  { 0x48a2d0, 0x423460, {0x8a, 0x81, 0xc1, 0x00}, (void *)sj_dst_is_io_sandboxed,"lua_is_io_sandboxed" },
-  { 0x48a2e0, 0x423470, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_openlibs,       "luaL_openlibs" }
-};
-
-/* --- PE matching & near trampoline allocation ---------------------------- */
-
-static const DstProfile *match_host_pe(uintptr_t base)
-{
-  const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
-  const IMAGE_NT_HEADERS64 *nt;
-  size_t i;
-
-  if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE)
-    return NULL;
-  nt = (const IMAGE_NT_HEADERS64 *)(base + (uintptr_t)dos->e_lfanew);
-  if (nt->Signature != IMAGE_NT_SIGNATURE ||
-      nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64)
-    return NULL;
-
-  for (i = 0; i < sizeof(g_profiles) / sizeof(g_profiles[0]); i++) {
-    if (nt->FileHeader.TimeDateStamp == g_profiles[i].timestamp &&
-        nt->OptionalHeader.SizeOfImage == g_profiles[i].size_of_image &&
-        nt->OptionalHeader.AddressOfEntryPoint == g_profiles[i].entry_point) {
-      return &g_profiles[i];
-    }
-  }
-  return NULL;
-}
+#define SJ_EMIT_WIN64_HOOK_TABLE 1
+#include "../builds/active_win64_hooks.inc"
+#undef SJ_EMIT_WIN64_HOOK_TABLE
 
 static uint8_t *alloc_near_trampoline(uintptr_t near_addr, size_t sz)
 {
@@ -1155,11 +869,9 @@ static uint8_t *alloc_near_trampoline(uintptr_t near_addr, size_t sz)
   return NULL;
 }
 
-static void starvejit_dst_inject_init(void)
+static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
 {
-  HMODULE hExe;
-  const DstProfile *prof;
-  size_t nhooks = sizeof(g_hooks_765779) / sizeof(g_hooks_765779[0]);
+  size_t nhooks = sizeof(g_hooks_active) / sizeof(g_hooks_active[0]);
   uint8_t *tramp;
   DWORD old_prot = 0;
   size_t i;
@@ -1169,18 +881,11 @@ static void starvejit_dst_inject_init(void)
     return;
   }
 
-  hExe = GetModuleHandleA(NULL);
-  if (!hExe)
-    return;
-
-  g_exe_base = (uintptr_t)hExe;
-  prof = match_host_pe(g_exe_base);
-  if (!prof) {
-    /* Not a matched DST binary (e.g., CrashReporter.exe or other process). */
-    return;
-  }
+  g_pcall_depth_tls = TlsAlloc();
+  g_exe_base = exe_base;
   g_profile = prof;
-  g_rvas = sj_dst_win64_rvas_for_timestamp(prof->timestamp, prof->is_client);
+  g_rvas = sj_dst_win64_rvas_for_pe(prof->timestamp, prof->size_of_image,
+                                    prof->entry_point, prof->is_client);
   if (!g_rvas) {
     sj_log("Abort inject (%s): missing Win64 RVA profile", prof->name);
     g_exe_base = 0; g_profile = NULL;
@@ -1216,12 +921,12 @@ static void starvejit_dst_inject_init(void)
     }
   }
   for (i = 0; i < nhooks; i++) {
-    uintptr_t rva = prof->is_client ? g_hooks_765779[i].client_rva
-                                    : g_hooks_765779[i].server_rva;
+    uintptr_t rva = prof->is_client ? g_hooks_active[i].client_rva
+                                    : g_hooks_active[i].server_rva;
     const uint8_t *p = (const uint8_t *)(g_exe_base + rva);
-    if (memcmp(p, g_hooks_765779[i].sig, 4) != 0) {
+    if (memcmp(p, g_hooks_active[i].sig, 4) != 0) {
       sj_log("Abort inject (%s): unexpected prologue at %s (rva=0x%llx got %02x %02x %02x %02x)",
-             prof->name, g_hooks_765779[i].name, (unsigned long long)rva,
+             prof->name, g_hooks_active[i].name, (unsigned long long)rva,
              p[0], p[1], p[2], p[3]);
       g_exe_base = 0; g_profile = NULL; g_rvas = NULL;
       return;
@@ -1238,15 +943,15 @@ static void starvejit_dst_inject_init(void)
   /* 2b. Verify every rel32 displacement is in range and build trampoline stubs
          BEFORE modifying a single byte in the host executable. */
   for (i = 0; i < nhooks; i++) {
-    uintptr_t rva = prof->is_client ? g_hooks_765779[i].client_rva
-                                    : g_hooks_765779[i].server_rva;
+    uintptr_t rva = prof->is_client ? g_hooks_active[i].client_rva
+                                    : g_hooks_active[i].server_rva;
     uint8_t *site = (uint8_t *)(g_exe_base + rva);
     uint8_t *stub = tramp + i * 16;
-    uintptr_t target = (uintptr_t)g_hooks_765779[i].target;
+    uintptr_t target = (uintptr_t)g_hooks_active[i].target;
     intptr_t rel = (intptr_t)(stub - (site + 5));
 
     if (rel < INT32_MIN || rel > INT32_MAX) {
-      sj_log("Abort inject (%s): rel32 out of range for %s", prof->name, g_hooks_765779[i].name);
+      sj_log("Abort inject (%s): rel32 out of range for %s", prof->name, g_hooks_active[i].name);
       VirtualFree(tramp, 0, MEM_RELEASE);
       return;
     }
@@ -1266,10 +971,10 @@ static void starvejit_dst_inject_init(void)
   /* 3. Patch every hook site with a 5-byte `jmp rel32` -> 16-byte abs64 stub.
         Save original 5 bytes so any mid-loop VirtualProtect failure rolls back cleanly. */
   {
-    uint8_t saved[sizeof(g_hooks_765779) / sizeof(g_hooks_765779[0])][5];
+    uint8_t saved[sizeof(g_hooks_active) / sizeof(g_hooks_active[0])][5];
     for (i = 0; i < nhooks; i++) {
-      uintptr_t rva = prof->is_client ? g_hooks_765779[i].client_rva
-                                      : g_hooks_765779[i].server_rva;
+      uintptr_t rva = prof->is_client ? g_hooks_active[i].client_rva
+                                      : g_hooks_active[i].server_rva;
       uint8_t *site = (uint8_t *)(g_exe_base + rva);
       uint8_t *stub = tramp + i * 16;
       int32_t rel32 = (int32_t)((intptr_t)(stub - (site + 5)));
@@ -1278,10 +983,10 @@ static void starvejit_dst_inject_init(void)
       if (!VirtualProtect(site, 16, PAGE_EXECUTE_READWRITE, &old_prot)) {
         size_t j;
         sj_log("Abort inject (%s): VirtualProtect RWX failed at %s (err=%lu), rolling back %zu hooks",
-               prof->name, g_hooks_765779[i].name, (unsigned long)GetLastError(), i);
+               prof->name, g_hooks_active[i].name, (unsigned long)GetLastError(), i);
         for (j = 0; j < i; j++) {
-          uintptr_t jrva = prof->is_client ? g_hooks_765779[j].client_rva
-                                           : g_hooks_765779[j].server_rva;
+          uintptr_t jrva = prof->is_client ? g_hooks_active[j].client_rva
+                                           : g_hooks_active[j].server_rva;
           uint8_t *jsite = (uint8_t *)(g_exe_base + jrva);
           DWORD jprot = 0;
           if (VirtualProtect(jsite, 16, PAGE_EXECUTE_READWRITE, &jprot)) {
@@ -1335,8 +1040,7 @@ static void starvejit_dst_inject_init(void)
   /* Strictly read-only PE .rdata section, never covering writable .data/.tls. */
   starvejit_profiler_set_static_range(g_exe_base + prof->off_rdata, prof->sz_rdata);
   {
-    const char *jit_env = getenv("STARVEJIT_DST_JIT");
-    int jit_on = !(jit_env && strcmp(jit_env, "0") == 0);
+    int jit_on = !sj_env_is_false("STARVEJIT_DST_JIT");
     sj_log("Injected into %s: %zu Lua 5.1 C API entrypoints redirected -> StarveJIT (JIT=%s)",
            prof->name, nhooks, jit_on ? "ON" : "OFF");
   }
@@ -1356,10 +1060,14 @@ static void starvejit_dst_inject_init(void)
         detours so colliding C++ hooks are safely bypassed and warned in UI. */
   sj_detect_local_bin64_conflicts();
   if (g_sj_conflict_dlls[0] == '\0') {
-    sj_dst_opt_win64_engine_init(g_exe_base, prof->timestamp, prof->is_client, NULL, sj_log);
+    sj_dst_opt_win64_engine_init_pe(g_exe_base, prof->timestamp,
+                                    prof->size_of_image, prof->entry_point,
+                                    prof->is_client, NULL, sj_log);
     sj_dst_opt_win64_server_set_chunk_load_cb(sj_telemetry_on_chunk_load);
     if (prof->is_client)
-      sj_dst_opt_win64_install(g_exe_base, prof->is_client, sj_log);
+      sj_dst_opt_win64_install_pe(g_exe_base, prof->timestamp,
+                                  prof->size_of_image, prof->entry_point,
+                                  prof->is_client, sj_log);
   }
 
 #ifdef STARVEJIT_ORACLE_TRACE
@@ -1432,23 +1140,17 @@ static void starvejit_dst_inject_init(void)
 #endif
 }
 
-BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
+static void sj_stop_profile(void)
 {
-  if (fdwReason == DLL_PROCESS_ATTACH) {
-    g_self_module = (HMODULE)hinstDLL;
-    g_pcall_depth_tls = TlsAlloc();
-    DisableThreadLibraryCalls(hinstDLL);
-    starvejit_dst_inject_init();
-  } else if (fdwReason == DLL_PROCESS_DETACH && !lpvReserved) {
 #ifdef STARVEJIT_ORACLE_TRACE
-    sj_oracle_shutdown();
+  sj_oracle_shutdown();
 #endif
-    if (g_sj_exception_observer)
-      RemoveVectoredExceptionHandler(g_sj_exception_observer);
-    if (g_pcall_depth_tls != TLS_OUT_OF_INDEXES) {
-      TlsFree(g_pcall_depth_tls);
-      g_pcall_depth_tls = TLS_OUT_OF_INDEXES;
-    }
+  if (g_sj_exception_observer)
+    RemoveVectoredExceptionHandler(g_sj_exception_observer);
+  if (g_pcall_depth_tls != TLS_OUT_OF_INDEXES) {
+    TlsFree(g_pcall_depth_tls);
+    g_pcall_depth_tls = TLS_OUT_OF_INDEXES;
   }
-  return TRUE;
 }
+
+#include "sj_win64_entry.inc"

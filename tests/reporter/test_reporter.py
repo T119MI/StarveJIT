@@ -16,6 +16,12 @@ import unittest
 import shutil
 
 ROOT = Path(__file__).resolve().parents[2]
+ACTIVE_BUILD = json.loads((ROOT / "dst/builds/active_build.json").read_text(encoding="utf-8"))["active_build"]
+_BUILD_META = json.loads((ROOT / f"dst/builds/{ACTIVE_BUILD}/build.json").read_text(encoding="utf-8"))["roles"]["windows_client"]
+ACTIVE_CLI_TS = int(_BUILD_META["timestamp"], 16)
+ACTIVE_CLI_TS_HEX = f"{ACTIVE_CLI_TS:08x}"
+ACTIVE_CLI_EP = int(_BUILD_META["entry_point"], 16)
+ACTIVE_CLI_IMG = int(_BUILD_META["size_of_image"], 16)
 WINE = os.environ.get("SJ_REPORTER_WINE") == "1"
 WINDOWS = WINE or os.name == "nt"
 BASE = ROOT / "build/reporter-tests"
@@ -25,13 +31,13 @@ FIXTURE = BIN / ("SJReportFixture.exe" if WINDOWS else "sj_report_fixture")
 PREFIX = [os.environ.get("STARVEJIT_WINE", "wine")] if WINE else []
 ROLE = "client" if WINDOWS else "server"
 
-START = """[00:00:00]: Version: 765779
+START = f"""[00:00:00]: Version: {ACTIVE_BUILD}
 [00:00:00]: Steam AppBuildID: 27075228
 [00:00:00]: Loading mod: workshop-2130351510 (Auto Refuel) Version:25-6-24
 [00:00:00]: Loading mod: InventoryLocal (本地模组) Version:dev-测试
 [00:00:00]: Loading mod: workshop-3853257361 (StarveJIT) Version:1.1.3
 [00:00:01]: Loading mod: workshop-1234567890 (Name @ α) Version:1.2.3
-[00:00:01]: [StarveJIT] Active: StarveJIT 1.1.3 (Windows/x64, JIT=ON, DST build=765779, companion=1.1.3)
+[00:00:01]: [StarveJIT] Active: StarveJIT 1.1.3 (Windows/x64, JIT=ON, DST build={ACTIVE_BUILD}, companion=1.1.3)
 [00:00:01]: Threaded Renderer: ENABLED
 [00:00:01]: GL_RENDERER: Test GPU 123
 [00:00:01]: ordinary unclassified diagnostic
@@ -177,16 +183,16 @@ class TestDiagnose(unittest.TestCase):
         root = Path(tmp.name)
         bin64 = root / "bin64"
         bin64.mkdir()
-        # Build minimal valid AMD64 PE header with Build 765779 TimeDateStamp 0x6b0f537a
+        # Build minimal valid AMD64 PE header with active DST client TimeDateStamp
         pe = bytearray(512)
         pe[0:2] = b"MZ"
         struct.pack_into("<I", pe, 0x3c, 0x80)
         pe[0x80:0x84] = b"PE\0\0"
         struct.pack_into("<H", pe, 0x84, 0x8664)
-        struct.pack_into("<I", pe, 0x88, 0x6b0f537a)
+        struct.pack_into("<I", pe, 0x88, ACTIVE_CLI_TS)
         struct.pack_into("<H", pe, 0x98, 0x20b)
-        struct.pack_into("<I", pe, 0x98 + 16, 0x004acb7c)
-        struct.pack_into("<I", pe, 0x98 + 56, 0x00773000)
+        struct.pack_into("<I", pe, 0x98 + 16, ACTIVE_CLI_EP)
+        struct.pack_into("<I", pe, 0x98 + 56, ACTIVE_CLI_IMG)
         (bin64 / "dontstarve_steam_x64.exe").write_bytes(bytes(pe))
         # Intentionally leave bin64/dbghelp.dll missing (like STARVEJIT-E #2) to prove
         # Event 1001 P3 PE timestamp alone filters stale APPCRASH records!
@@ -201,13 +207,13 @@ P3: 6aff4dc6
 P7: c0000374</Message></RenderingInfo>
         </Event></Events>""", encoding="utf8")
         wer_fresh = root / "wer_1001_fresh.xml"
-        wer_fresh.write_text("""<Events><Event>
+        wer_fresh.write_text(f"""<Events><Event>
           <System><Provider Name="Windows Error Reporting"/><EventID>1001</EventID><TimeCreated SystemTime="2030-01-01T00:00:00.000Z"/></System>
           <RenderingInfo><Message>事件名称: APPCRASH
 问题签名:
 P1: dontstarve_steam_x64.exe
 P2: 0.0.0.0
-P3: 6b0f537a
+P3: {ACTIVE_CLI_TS_HEX}
 P7: c0000374</Message></RenderingInfo>
         </Event></Events>""", encoding="utf8")
 
@@ -275,8 +281,8 @@ P7: c0000374</Message></RenderingInfo>
         args = ["cmd.exe", "/d", "/c", r"dst\scripts\starvejit-dst-win64-diagnose.bat", "--no-pause"]
         subprocess.run(args, cwd=ROOT, env=env, capture_output=True, timeout=60, check=True)
         ev, files = unpack(httpd.received[-1][2])
-        self.assertEqual(ev["tags"]["dst.build"], "765779")
-        self.assertEqual(ev["contexts"]["versions"]["dst_log_version"], "765779")
+        self.assertEqual(ev["tags"]["dst.build"], ACTIVE_BUILD)
+        self.assertEqual(ev["contexts"]["versions"]["dst_log_version"], ACTIVE_BUILD)
         self.assertEqual(ev["contexts"]["versions"]["dst_appmanifest_buildid"], "99999998")
         self.assertNotIn("DBGHELP_MISSING", ev["extra"]["detected_issues"])
         self.assertGreaterEqual(ev["contexts"]["diagnose"]["dst_install_count"], 2)
@@ -432,10 +438,10 @@ class TestReporter(unittest.TestCase):
         self.assertEqual(self.run_case(body=LUA, during=lambda: self.cli("--disable")), [])
 
     def test_build_from_log(self):
-        e,_=self.single("LuaError",body=LUA,prefix=START.replace("765779","881122"))
+        e,_=self.single("LuaError",body=LUA,prefix=START.replace(ACTIVE_BUILD,"881122"))
         self.assertEqual(e["tags"]["dst.build"],"881122")
         e,_=self.single("LuaError",body=LUA,prefix="")
-        self.assertEqual(e["tags"]["dst.build"],"765779")
+        self.assertEqual(e["tags"]["dst.build"],ACTIVE_BUILD)
 
     @unittest.skipIf(WINDOWS,"Linux log timestamps")
     def test_coarse_log_timestamp(self):
@@ -464,7 +470,7 @@ class TestReporter(unittest.TestCase):
         self.assertEqual(frames[-1]["vars"],{"inst":"100042 - wilson (valid:true)","x":"42"})
         self.assertEqual(frames[-2]["function"], "GetPosition")
         tags=e["tags"]
-        self.assertEqual(tags["dst.build"],"765779")
+        self.assertEqual(tags["dst.build"],ACTIVE_BUILD)
         self.assertEqual(tags["dst.role"],ROLE)
         self.assertEqual(tags["companion"],"1.1.3")
         self.assertEqual(tags["dst.platform"],"proton" if WINE else "windows" if WINDOWS else "linux")

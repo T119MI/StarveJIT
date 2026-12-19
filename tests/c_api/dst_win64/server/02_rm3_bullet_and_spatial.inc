@@ -41,32 +41,35 @@ static void test_netvar_fast_kernels(void)
 ** ========================================================================= */
 static void test_rm3_v3_kernels(void)
 {
-  static uint8_t fake_img[0x460000];
+  static uint8_t fake_img[0x480000];
   uintptr_t base = (uintptr_t)fake_img;
+  const SjWin64Rvas_Rm3 *rm3 = &g_sj_win64_rvas_srv_active.rm3;
   uint8_t comp[0x200];
   uint8_t bs_buf[16];
-  static const uintptr_t all_vtbls[] = {
-    0x44d8f0UL, 0x44d9b0UL, 0x44db30UL, 0x44e7a0UL, 0x44e970UL, 0x453eb0UL,
-    0x454390UL, 0x454930UL, 0x454db0UL, 0x455780UL, 0x455c00UL, 0x457410UL
+  const uintptr_t all_vtbls[] = {
+    rm3->vtbl_comp_dynshadow, rm3->vtbl_comp_dynshadow2, rm3->vtbl_comp_follower,
+    rm3->vtbl_comp_light, rm3->vtbl_comp_minimap, rm3->vtbl_comp_transform,
+    rm3->vtbl_comp_soundemit, rm3->vtbl_comp_animstate, rm3->vtbl_comp_physics,
+    rm3->vtbl_comp_shardcli, rm3->vtbl_comp_lightwatch, rm3->vtbl_comp_mapexpl
   };
   size_t i;
 
   printf("[14] Testing Opt 14 v3 RM3 PostSerialize, Uses32BitSize, & length headers...\n");
   memset(fake_img, 0, sizeof(fake_img));
   for (i = 0; i < sizeof(all_vtbls) / sizeof(all_vtbls[0]); i++) {
-    *(void **)(fake_img + all_vtbls[i] + 0x80) = (void *)(base + 0x22b070UL);
+    *(void **)(fake_img + all_vtbls[i] + 0x80) = (void *)(base + rm3->comp_getnet_this);
     *(void **)(fake_img + all_vtbls[i] + 0x90) =
-        (all_vtbls[i] == 0x457410UL) ? (void *)(base + 0x37b600UL)
-                                     : (void *)(base + 0x033b90UL);
+        (all_vtbls[i] == rm3->vtbl_comp_mapexpl) ? (void *)(base + rm3->comp_uses32_true)
+                                                 : (void *)(base + rm3->comp_uses32_false);
   }
   /* Non-networked component vtable at 0x440000 */
-  *(void **)(fake_img + 0x440000UL + 0x80) = (void *)(base + 0x30e690UL);
+  *(void **)(fake_img + 0x440000UL + 0x80) = (void *)(base + rm3->comp_getnet_null);
 
   /* Uses32BitSize check */
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x453eb0UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_transform);
   CHECK(sj_srv_rm3_comp_uses_u32_size(comp, base) == 0, "RM3 v3 Transform uses 16-bit len");
-  *(void **)comp = (void *)(base + 0x457410UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_mapexpl);
   CHECK(sj_srv_rm3_comp_uses_u32_size(comp, base) == 1, "RM3 v3 MapExplorer uses 32-bit len");
   *(void **)comp = (void *)(base + 0x440000UL);
   CHECK(sj_srv_rm3_comp_uses_u32_size(comp, base) == -1, "RM3 v3 unknown uses -1");
@@ -76,7 +79,7 @@ static void test_rm3_v3_kernels(void)
 
   /* Transform PostSerialize: p30==NULL inline, p30!=NULL fallback */
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x453eb0UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_transform);
   *(uint16_t *)(comp + 0x1b8) = 0x0001u;
   *(uint16_t *)(comp + 0x1ba) = 0xffffu;
   CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1, "RM3 v3 Transform PostSer inline");
@@ -87,7 +90,7 @@ static void test_rm3_v3_kernels(void)
 
   /* AnimState PostSerialize */
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x454930UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_animstate);
   *(uint32_t *)(comp + 0x90) = 1u; /* != 2 -> sets bit 4 when r&4==0 and comp[0x99]==0 */
   *(uint32_t *)(comp + 0x9c) = 0x00000000u;
   *(uint32_t *)(comp + 0xa0) = 0x61010021u;
@@ -97,16 +100,17 @@ static void test_rm3_v3_kernels(void)
 
   /* Physics PostSerialize */
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x454db0UL);
-  *(uint16_t *)(comp + 0xb2) = 0x0401u;
-  *(uint16_t *)(comp + 0xb4) = 0x0403u;
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_physics);
+  *(uint16_t *)(comp + SJ_PHYS_WIN_OFF_PRIOR_REP_FLAGS) = 0x0401u;
+  *(uint16_t *)(comp + SJ_PHYS_WIN_OFF_DIRTY_REP_FLAGS) = 0x0403u;
   CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1, "RM3 v3 Physics PostSer inline");
-  CHECK(*(uint16_t *)(comp + 0xb2) == 0x0002u && *(uint16_t *)(comp + 0xb4) == 0u,
+  CHECK(*(uint16_t *)(comp + SJ_PHYS_WIN_OFF_PRIOR_REP_FLAGS) == 0x0002u &&
+        *(uint16_t *)(comp + SJ_PHYS_WIN_OFF_DIRTY_REP_FLAGS) == 0u,
         "RM3 v3 Physics PostSer exact bits");
 
   /* SoundEmitter PostSerialize (MSVC offsets 0x7b/0x7a!) */
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x454390UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_soundemit);
   comp[0x7a] = 0x03u;
   comp[0x7b] = 0xffu;
   CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1, "RM3 v3 SoundEmitter PostSer inline");
@@ -114,41 +118,41 @@ static void test_rm3_v3_kernels(void)
 
   /* DynShadow / MiniMap / Light / LightWatcher / Follower / MapExplorer / ShardClient */
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x44d8f0UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_dynshadow);
   comp[0x29] = 0x01u; comp[0x2a] = 0x05u;
   CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1 && comp[0x29] == 0x04u && comp[0x2a] == 0u,
         "RM3 v3 DynShadow PostSer exact");
 
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x44e970UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_minimap);
   comp[0x39] = 0x02u; comp[0x3a] = 0x07u;
   CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1 && comp[0x39] == 0x05u && comp[0x3a] == 0u,
         "RM3 v3 MiniMap PostSer exact");
 
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x44e7a0UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_light);
   comp[0x37] = 0x41u; comp[0x38] = 0x47u;
   CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1 && comp[0x37] == 0x06u && comp[0x38] == 0u,
         "RM3 v3 Light PostSer exact");
 
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x455c00UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_lightwatch);
   comp[0x4c] = 0x01u; comp[0x4d] = 0x06u;
   CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1 && comp[0x4c] == 0x07u && comp[0x4d] == 0u,
         "RM3 v3 LightWatcher PostSer exact");
 
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x44db30UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_follower);
   comp[0x20] = 0x03u;
   CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1 && comp[0x20] == 0x01u,
         "RM3 v3 Follower PostSer exact");
 
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x457410UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_mapexpl);
   CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1, "RM3 v3 MapExplorer PostSer noop");
 
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x455780UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_shardcli);
   CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 0, "RM3 v3 ShardClient fallback");
 
   /* BitStream length header writer (16-bit & 32-bit, BE & LE) */
@@ -970,9 +974,36 @@ static void test_opt7_v2_and_opt8_v5_spatial_radix(void)
           "sh_cell_ht64 handles vector reallocation cleanly");
   }
 
-  /* 100 randomized LSD radix sort trials across sizes including >1024 heap path & -0.0f */
+  /* Full stock Win64 765779 result sequences for alternating and mixed
+     ties, straddling the median-of-three and median-of-nine partitions. */
   {
-    const size_t sizes_tbl[] = { 0, 1, 2, 17, 24, 48, 128, 513, 1100 };
+    static const uint8_t two[] = {
+      16,2,10,4,14,6,12,8,18,20,22,24,26,28,30,32,17,1,19,3,21,5,23,7,25,9,27,11,29,13,31,15,33
+    };
+    static const uint8_t mixed[] = {
+      14,35,3,24,18,39,37,16,19,40,6,15,27,36,42,21,4,31,10,25,2,
+      5,26,23,1,22,34,13,7,28,11,38,17,32,30,33,12,9,29,8,20,41
+    };
+    SjSrvFindEntItem items[42];
+    for (int kind = 0; kind < 2; kind++) {
+      const uint8_t *want = kind ? mixed : two;
+      size_t n = kind ? sizeof(mixed) : sizeof(two);
+      for (uint32_t base = 0; base <= 1000; base += 1000) {
+        for (uint32_t k = 1; k <= n; k++) {
+          uint32_t x = kind ? (123*k*k + 133*k + 8) % 21 : k % 2;
+          items[k-1].dist2 = (float)(x*x);
+          items[k-1].guid = k + base;
+        }
+        sj_srv_find_ent_radix_sort(items, n);
+        for (size_t k = 0; k < n; k++)
+          CHECK(items[k].guid == want[k] + base, "Win64 FindEntities tie order");
+      }
+    }
+  }
+
+  /* Random distances, duplicates, both zeros and heap scratch. */
+  {
+    const size_t sizes_tbl[] = { 0, 1, 2, 17, 24, 48, 128, 513, 1100, 2100 };
     int all_ok = 1;
     for (t = 0; t < 100 && all_ok; t++) {
       size_t n = sizes_tbl[t % (sizeof(sizes_tbl) / sizeof(sizes_tbl[0]))];
@@ -998,7 +1029,7 @@ static void test_opt7_v2_and_opt8_v5_spatial_radix(void)
       free(a);
       free(b);
     }
-    CHECK(all_ok, "find_ent_radix_sort matches qsort across 100 trials (0..1100, -0.0f, dups)");
+    CHECK(all_ok, "find_ent_radix_sort matches qsort across 100 trials (0..2100, -0.0f, dups)");
   }
 }
 

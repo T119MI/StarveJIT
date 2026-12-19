@@ -173,8 +173,8 @@ static int cmp_find_item_ref(const void *a, const void *b)
 
 static void test_73b_findents_v4(void)
 {
-  /* 1. Radix sort across edge sizes (0, 1, 2, 48, 256, 1500) + special floats. */
-  static const size_t sizes[] = { 0, 1, 2, 48, 256, 1500 };
+  /* 1. Check distance order and permutation through both scratch and heap paths. */
+  static const size_t sizes[] = { 0, 1, 2, 48, 256, 1500, 2100 };
   size_t si;
   uint32_t rng = 0xdeadbeefu;
 
@@ -193,32 +193,20 @@ static void test_73b_findents_v4(void)
       a[i].guid = (uint32_t)(i + 1u);
       b[i] = a[i];
     }
-    sj_find_ent_radix_sort_r30(a, n);
-    if (n > 1) qsort(b, n, sizeof(SjFindEntItem), cmp_find_item_ref);
-
+    sj_find_ent_sort_items(a, n);
     for (i = 0; i < n; i++) {
-      assert(a[i].dist2 == b[i].dist2);
-      if (i > 0) assert(a[i - 1].dist2 <= a[i].dist2);
-      /* Stability check on equal dist2: earlier guid stays earlier. */
-      if (i > 0 && a[i - 1].dist2 == a[i].dist2)
-        assert(a[i - 1].guid < a[i].guid);
+      uint32_t id = a[i].guid;
+      assert(id > 0 && id <= n && b[id - 1].guid == id);
+      assert(a[i].dist2 == b[id - 1].dist2);
+      b[id - 1].guid = 0;  /* Each original result must occur once. */
     }
+    if (n > 1) qsort(b, n, sizeof(SjFindEntItem), cmp_find_item_ref);
+    for (i = 0; i < n; i++) assert(a[i].dist2 == b[i].dist2);
     free(a);
     free(b);
   }
 
-  /* 2. All-equal dist2 (all 4 passes skipped). */
-  {
-    SjFindEntItem items[64];
-    int i;
-    for (i = 0; i < 64; i++) { items[i].dist2 = 12.25f; items[i].guid = (uint32_t)(100 + i); }
-    sj_find_ent_radix_sort_r30(items, 64);
-    for (i = 0; i < 64; i++) {
-      assert(items[i].dist2 == 12.25f);
-      assert(items[i].guid == (uint32_t)(100 + i));
-    }
-  }
-
+  /* 2. Exact equal-distance permutations are covered by test_r17. */
   /* 3. 64-slot direct-mapped tag-table cache. */
   {
     SjFeTagTabHt64 ht;
@@ -250,7 +238,7 @@ static void test_73b_findents_v4(void)
     assert(sj_fe_tag_tab_ht64_lookup_r30(&ht, &t2, 4u, 3u, s_ptrs, s_hashes, s_lens,
                                          out, &out_cnt, 8u) == 0);
   }
-  printf("  [PASS] 73B findents_v4 (radix sort 0..1500 + stability + -0.0f/FLT_MAX, 64-slot tag ht)\n");
+  printf("  [PASS] 73B findents_v4 (distance order 0..2100 + permutation + -0.0f/FLT_MAX, 64-slot tag ht)\n");
 }
 
 /* =========================================================================

@@ -10,7 +10,16 @@ local pcall = G.pcall
 local tostring = G.tostring
 local type = G.type
 
-local TARGET_DST_BUILD = "765779"
+-- BEGIN GENERATED DST PROFILES
+local SUPPORTED_DST_BUILDS = { "768736", "768513", "765779" }
+-- END GENERATED DST PROFILES
+local TARGET_DST_BUILD = G.table.concat(SUPPORTED_DST_BUILDS, ", ")
+local function IsSupportedBuild(version)
+    for i = 1, #SUPPORTED_DST_BUILDS do
+        if SUPPORTED_DST_BUILDS[i] == version then return true end
+    end
+    return false
+end
 local COMPANION_VER = modinfo and modinfo.version or "?"
 local RELEASES_URL = "https://github.com/f1sherb0y/StarveJIT/releases/latest"
 local GITHUB_URL = "https://github.com/f1sherb0y/StarveJIT"
@@ -86,7 +95,7 @@ local function GetStatusSummary()
             arch = nil,
             jit_on = false,
             app_build = app_build,
-            build_match = (app_build == TARGET_DST_BUILD),
+            build_match = IsSupportedBuild(app_build),
         }
     end
     local ok, jit_on = pcall(sj.status)
@@ -291,7 +300,7 @@ if SHOW_MENU_BADGE then
                 )
                 body = L(
                     string.format(
-                        "Your DST client is Build %s, while this StarveJIT release targets Build %s.\n\n"
+                        "Your DST client is Build %s, while this StarveJIT release supports builds %s.\n\n"
                         .. "For safety, StarveJIT automatically bypassed injection and fell back to stock Lua 5.1.\n"
                         .. "Check the Releases page for an update matching Build %s.",
                         cur.app_build, TARGET_DST_BUILD, cur.app_build

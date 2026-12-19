@@ -133,7 +133,12 @@ static int opt_install_callorig_rel_lea_rsi(uintptr_t rva, const uint8_t *expect
   intptr_t rel_hook, rel_back, rel_lea;
   int32_t rel32_hook, rel32_back, rel32_lea;
 
-  if (!opt_verify_bytes(rva, expected, 13, name))
+  uint8_t exp13[13];
+  int32_t exp_disp32 = (int32_t)((intptr_t)lea_target_rva - (intptr_t)(rva + 13UL));
+  memcpy(exp13, expected, 9);
+  memcpy(exp13 + 9, &exp_disp32, sizeof(exp_disp32));
+
+  if (!opt_verify_bytes(rva, exp13, 13, name))
     return 0;
   hook_stub = opt_tramp_alloc(16);
   orig_stub = opt_tramp_alloc(32);
@@ -158,7 +163,7 @@ static int opt_install_callorig_rel_lea_rsi(uintptr_t rva, const uint8_t *expect
   hook_stub[14] = 0x90; hook_stub[15] = 0x90;
 
   memset(orig_stub, 0x90, 32);
-  memcpy(orig_stub, expected, 13);
+  memcpy(orig_stub, exp13, 13);
   memcpy(orig_stub + 9, &rel32_lea, sizeof(rel32_lea));
   orig_stub[13] = 0xe9;
   memcpy(orig_stub + 14, &rel32_back, sizeof(rel32_back));
@@ -205,13 +210,13 @@ static int install_opt_profile_cpp(void)
   void *o_pred_c = NULL, *o_calc_isl = NULL, *o_integ = NULL, *o_sync_m = NULL;
   int ok = 0;
 
-  if (opt_install_callorig_rel_lea_rsi(DST_OFF_EM_POST_UPDATE, p_empu, 0x4497a8UL,
+  if (opt_install_callorig_rel_lea_rsi(DST_OFF_EM_POST_UPDATE, p_empu, DST_OFF_STR_EM_POST_UPDATE,
                                        (void *)sj_prof_em_post_update_hook, &o_empu,
                                        "prof_em_pu")) {
     g_orig_prof_em_pu = (prof_em_pu_fn)o_empu;
     ok |= 1;
   }
-  if (opt_install_callorig_rel_lea_rsi(DST_OFF_EM_CHECK_SLEEPERS, p_cs, 0x4496bbUL,
+  if (opt_install_callorig_rel_lea_rsi(DST_OFF_EM_CHECK_SLEEPERS, p_cs, DST_OFF_STR_EM_CHECK_SLEEPERS,
                                        (void *)sj_prof_em_check_sleepers_hook, &o_cs,
                                        "prof_em_cs")) {
     g_orig_prof_em_cs = (prof_em_cs_fn)o_cs;
@@ -1252,7 +1257,7 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   int en_tag_bs, en_comp_res;
   int en_netvar_pool, en_event_wake_skip, en_spawn_bullet;
   int en_cnode_idx, en_netid_mgr, en_netvar_evfast, en_fast_scenenode;
-  int en_wake_heavy_defer, en_fast_addnet, en_fast_spawn_sim;
+  int en_fast_addnet, en_fast_spawn_sim;
   int en_evfast_sg, en_empu_headless, en_netvar_slab_db, en_anim_tag_addcomp;
   int en_postspawn_fast;
   int en_bullet_mt, en_checksleepers, en_autoconstruct;
@@ -1277,18 +1282,18 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   int en_emwu_preflush_r31, en_bt_sync_slab_r31, en_empu_pd_rm3_r31, en_findents_v5_r31, en_empu_rm3_r31;
   int en_opt74e_r33, en_prefault_idle_r33;
   int en_opt75a_r34, en_opt75b_r34, en_opt75c_r34, en_opt75d_r34;
-  int wake_budget, bt_iters, wake_heavy_ms, wake_drain_cap_ms;
+  int bt_iters;
   int bt_mt_threads, bt_mt_min_pairs, bt_max_substeps;
   int ok_qt = 0, ok_mat4 = 0, ok_contact = 0, ok_pu = 0;
   int ok_bullet = 0, ok_bullet_def = 0, ok_sh = 0, ok_guid = 0;
   int ok_vismask = 0;
   int ok_netvar = 0, ok_tilechunk = 0, ok_anim = 0, ok_direct = 0, ok_anim_col = 0;
   int ok_fixed_pace = 0, ok_ref_int = 0, ok_awake = 0, ok_find_ent = 0, ok_phys_defer = 0;
-  int ok_phys_wake_skip = 0, ok_wake_pace = 0, ok_bullet_narrow = 0;
+  int ok_phys_wake_skip = 0, ok_bullet_narrow = 0;
   int ok_transform_mat = 0, ok_tag_bs = 0, ok_comp_res = 0;
   int ok_netvar_pool = 0, ok_event_wake_skip = 0, ok_spawn_bullet = 0;
   int ok_cnode_idx = 0, ok_netid_mgr = 0, ok_fast_scenenode = 0;
-  int ok_wake_heavy_defer = 0, ok_fast_addnet = 0, ok_fast_spawn_sim = 0;
+  int ok_fast_addnet = 0, ok_fast_spawn_sim = 0;
   int ok_empu_headless = 0, ok_netvar_slab_db = 0, ok_anim_tag_addcomp = 0, ok_postspawn = 0;
   int ok_bullet_mt = 0, ok_checksleepers = 0, ok_autoconstruct = 0;
   int ok_flush_fast = 0, ok_bt_subcap = 0;
@@ -1349,7 +1354,10 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   en_find_ent         = env_enabled_default_on("STARVEJIT_DST_OPT_FIND_ENTITIES");
   en_phys_defer       = env_enabled_default_on("STARVEJIT_DST_OPT_PHYS_DEFER");
   en_phys_wake_skip   = env_enabled_default_on("STARVEJIT_DST_OPT_PHYS_WAKE_SKIP");
-  en_wake_pace        = env_enabled_default_on("STARVEJIT_DST_OPT_WAKE_PACE");
+  /* Preserve the old opt-out for the extra SetSleeping hooks. Positive
+     budgets no longer defer observable callbacks. */
+  en_wake_pace = env_enabled_default_on("STARVEJIT_DST_OPT_WAKE_PACE") &&
+                  env_int_default("STARVEJIT_DST_OPT_WAKE_BUDGET", 1) > 0;
   en_bullet_narrow    = env_enabled_default_on("STARVEJIT_DST_OPT_BULLET_NARROW");
   en_transform_mat    = env_enabled_default_on("STARVEJIT_DST_OPT_TRANSFORM_MAT");
   en_tag_bs           = env_enabled_default_on("STARVEJIT_DST_OPT_TAG_BITSTREAM");
@@ -1361,7 +1369,6 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   en_netid_mgr        = env_enabled_default_on("STARVEJIT_DST_OPT_NETID_MGR");
   en_netvar_evfast    = env_enabled_default_on("STARVEJIT_DST_OPT_NETVAR_EVFAST");
   en_fast_scenenode   = env_enabled_default_on("STARVEJIT_DST_OPT_FAST_SCENENODE");
-  en_wake_heavy_defer = env_enabled_default_on("STARVEJIT_DST_OPT_WAKE_HEAVY_DEFER");
   en_fast_addnet      = env_enabled_default_on("STARVEJIT_DST_OPT_FAST_ADDNET");
   en_fast_spawn_sim   = env_enabled_default_on("STARVEJIT_DST_OPT_FAST_SPAWN_SIM");
   en_evfast_sg        = env_opt_enabled("STARVEJIT_DST_OPT_NETVAR_EVFAST_SG", "STARVEJIT_NO_OPT37");
@@ -1483,7 +1490,6 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   en_opt75b_r34            = env_opt_enabled("STARVEJIT_DST_OPT_OPT75B_R34",            "STARVEJIT_NO_OPT75B");
   en_opt75c_r34            = env_opt_enabled("STARVEJIT_DST_OPT_OPT75C_R34",            "STARVEJIT_NO_OPT75C");
   en_opt75d_r34            = env_opt_enabled("STARVEJIT_DST_OPT_OPT75D_R34",            "STARVEJIT_NO_OPT75D");
-  wake_budget         = env_int_default("STARVEJIT_DST_OPT_WAKE_BUDGET", SJ_WAKE_BUDGET_DEFAULT);
   /* Opt 42A: default 0 keeps stock DST m_numIterations = 4 (was 6). */
   bt_iters            = env_int_default("STARVEJIT_DST_OPT_BT_ITERS", 0);
   bt_mt_threads       = env_int_default("STARVEJIT_DST_OPT_BULLET_THREADS", 4);
@@ -1491,8 +1497,6 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
                                         en_bullet_mt_v2 ? 64 : 192);
   bt_max_substeps     = env_int_default("STARVEJIT_DST_OPT_BT_MAX_SUBSTEPS",
                                         en_bullet_mt_v2 ? 1 : 0);
-  wake_heavy_ms       = env_int_default("STARVEJIT_DST_OPT_WAKE_HEAVY_MS", SJ_WAKE_HEAVY_MS_DEFAULT);
-  wake_drain_cap_ms   = env_int_default("STARVEJIT_DST_OPT_WAKE_DRAIN_CAP_MS", SJ_WAKE_DRAIN_CAP_MS_DEFAULT);
 
   g_opt_netvar_evfast = en_netvar_evfast;
   g_opt_netvar_evfast_sg = en_evfast_sg;
@@ -1616,7 +1620,6 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   if (en_phys_defer)       ok_phys_defer       = install_opt_phys_defer();
   if (en_bullet_v5)        ok_bullet_v5        = install_opt_bullet_v5();
   if (en_phys_wake_skip)   ok_phys_wake_skip   = install_opt_phys_wake_skip();
-  if (en_wake_pace)        ok_wake_pace        = install_opt_wake_pace(wake_budget);
   if (en_bullet_narrow)    ok_bullet_narrow    = install_opt_bullet_narrow();
   if (en_bullet_mt)        ok_bullet_mt        = install_opt_bullet_mt(ok_bullet_narrow, bt_mt_threads, bt_mt_min_pairs);
   if (en_bullet_mt_v2)     ok_bt_subcap        = install_opt_bullet_substep_cap(bt_max_substeps);
@@ -1625,12 +1628,16 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   if (en_comp_res)         ok_comp_res         = install_opt_comp_reserve();
   if (en_netvar_pool)      ok_netvar_pool      = install_opt_netvar_pool();
   if (en_netvar_slab_db)   ok_netvar_slab_db   = install_opt_netvar_slab_db(ok_netvar);
-  if (en_event_wake_skip)  ok_event_wake_skip  = install_opt_event_wake_skip();
+  if (en_wake_pace || en_event_wake_skip) {
+    /* Reset JIT budgets at the start of each simulation frame. */
+    ensure_sim_update_clock_hooked();
+    ok_event_wake_skip = install_opt_wake_hooks(en_wake_pace) && en_event_wake_skip;
+    g_opt_event_wake_skip = en_event_wake_skip;
+  }
   if (en_spawn_bullet)     ok_spawn_bullet     = install_opt_spawn_bullet(ok_bullet_narrow, bt_iters);
   if (en_cnode_idx)        ok_cnode_idx        = install_opt_cnode_index();
   if (en_netid_mgr)        ok_netid_mgr        = install_opt_netid_mgr();
   if (en_fast_scenenode)   ok_fast_scenenode   = install_opt_fast_scenenode();
-  if (en_wake_heavy_defer) ok_wake_heavy_defer = install_opt_wake_heavy_defer(ok_wake_pace, wake_heavy_ms, wake_drain_cap_ms);
   if (en_fast_addnet)      ok_fast_addnet      = install_opt_fast_addnet(ok_vismask, ok_netvar);
   if (en_anim_tag_addcomp) ok_anim_tag_addcomp = install_opt_anim_tag_addcomp();
   if (en_fast_spawn_sim)   ok_fast_spawn_sim   = install_opt_fast_spawn_sim();
@@ -1804,7 +1811,6 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   APPEND_OPT(ok_checksleepers, "checksleepers-fast");
   APPEND_OPT(ok_phys_defer, "phys-defer");
   APPEND_OPT(ok_phys_wake_skip, "phys-wakeskip");
-  APPEND_OPT(ok_wake_pace, "wake-pace");
   APPEND_OPT(ok_bullet_narrow, "bullet-narrow");
   if (ok_bullet_mt && pos + 32 < sizeof(summary)) {
     pos += (size_t)snprintf(summary + pos, sizeof(summary) - pos,
@@ -1828,7 +1834,6 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   APPEND_OPT(ok_cnode_idx, "cnode-o1");
   APPEND_OPT(ok_netid_mgr, "netid-o1");
   APPEND_OPT(ok_fast_scenenode, "scenenode-fast");
-  APPEND_OPT(ok_wake_heavy_defer, "wake-heavy-defer");
   APPEND_OPT(ok_fast_addnet, "addnet-fast");
   APPEND_OPT(ok_anim_tag_addcomp, "anim-tag-addcomp");
   APPEND_OPT(ok_fast_spawn_sim, "spawn-sim-fast");
@@ -1842,5 +1847,5 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
 #undef APPEND_OPT
 
   snprintf(g_opt_summary, sizeof(g_opt_summary), "%s", pos ? summary : "none");
-  fprintf(stderr, "[StarveJIT] Engine opts (Linux Server 765779): %s\n", g_opt_summary);
+  fprintf(stderr, "[StarveJIT] Engine opts (Linux Server " SJ_DST_TARGET_BUILD_STR "): %s\n", g_opt_summary);
 }

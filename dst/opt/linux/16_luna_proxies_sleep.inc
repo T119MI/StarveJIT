@@ -285,16 +285,27 @@ static int install_opt_multitag_fast(void) { return 0; }
 ** ========================================================================= */
 
 #ifndef STARVEJIT_OPT_UNIT_TEST
+#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
+typedef void *(*anim_find_build_fn)(void *mgr, const uint32_t *build_hs, uint8_t log_on_miss);
+typedef void *(*anim_find_anim_fn)(void *mgr, const uint32_t *bank_hs,
+                                   const uint32_t *anim_hs, uint32_t facing,
+                                   uint8_t log_on_miss);
+#else
 typedef void *(*anim_find_build_fn)(void *mgr, const uint32_t *build_hs);
 typedef void *(*anim_find_anim_fn)(void *mgr, const uint32_t *bank_hs,
                                    const uint32_t *anim_hs, uint32_t facing);
+#endif
 
 static anim_find_build_fn g_orig_anim_find_build = NULL;
 static anim_find_anim_fn  g_orig_anim_find_anim  = NULL;
 static SjBuildIdxCache    g_anim_build_idx_cache;
 static SjAnimIdxCache     g_anim_anim_idx_cache;
 
+#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
+static void *sj_anim_find_build_hook(void *mgr, const uint32_t *build_hs, uint8_t log_on_miss)
+#else
 static void *sj_anim_find_build_hook(void *mgr, const uint32_t *build_hs)
+#endif
 {
   if (g_opt_anim_lookup_cache && mgr && build_hs) {
     const uint8_t *m = (const uint8_t *)mgr;
@@ -306,11 +317,21 @@ static void *sj_anim_find_build_hook(void *mgr, const uint32_t *build_hs)
     if (found)
       return res;
   }
+#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
+  return g_orig_anim_find_build(mgr, build_hs, log_on_miss);
+#else
   return g_orig_anim_find_build(mgr, build_hs);
+#endif
 }
 
+#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
+static void *sj_anim_find_anim_hook(void *mgr, const uint32_t *bank_hs,
+                                    const uint32_t *anim_hs, uint32_t facing,
+                                    uint8_t log_on_miss)
+#else
 static void *sj_anim_find_anim_hook(void *mgr, const uint32_t *bank_hs,
                                     const uint32_t *anim_hs, uint32_t facing)
+#endif
 {
   if (g_opt_anim_lookup_cache && mgr && bank_hs && anim_hs && facing <= 8u) {
     const uint8_t *m = (const uint8_t *)mgr;
@@ -322,11 +343,25 @@ static void *sj_anim_find_anim_hook(void *mgr, const uint32_t *bank_hs,
     if (found)
       return res;
   }
+#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
+  return g_orig_anim_find_anim(mgr, bank_hs, anim_hs, facing, log_on_miss);
+#else
   return g_orig_anim_find_anim(mgr, bank_hs, anim_hs, facing);
+#endif
 }
 
 static int install_opt_anim_lookup_cache(void)
 {
+#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
+  /* 0x1ecae0: endbr64; mov r9, [rdi+0xe0] (7B) -> 7B stolen after endbr64 */
+  static const uint8_t p_fb[16] = {
+    0xf3,0x0f,0x1e,0xfa, 0x4c,0x8b,0x8f,0xe0,0x00,0x00,0x00, 0x48,0x8b,0x8f,0xd8,0x00
+  };
+  /* 0x1ec890: endbr64; push rbp (1B); push rbx (1B); sub rsp,0x18 (4B) -> 6B stolen */
+  static const uint8_t p_fa[16] = {
+    0xf3,0x0f,0x1e,0xfa, 0x55,0x53,0x48,0x83,0xec,0x18, 0x4c,0x8b,0x97,0xc8,0x00,0x00
+  };
+#else
   /* 0x1e8eb0: endbr64; mov r8, [rdi+0xe0] (7B) -> 7B stolen after endbr64 */
   static const uint8_t p_fb[16] = {
     0xf3,0x0f,0x1e,0xfa, 0x4c,0x8b,0x87,0xe0,0x00,0x00,0x00, 0x48,0x8b,0x97,0xd8,0x00
@@ -335,6 +370,7 @@ static int install_opt_anim_lookup_cache(void)
   static const uint8_t p_fa[16] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x48,0x89,0xd5, 0x48,0xba,0xcd,0xcc,0xcc,0xcc
   };
+#endif
   void *o_fb = NULL, *o_fa = NULL;
   int mask = 0;
 
@@ -1214,52 +1250,25 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
         {
           uint32_t n = *(const uint32_t *)(ent + 0x160);
           const uint32_t *tags = (n > 0u) ? *(const uint32_t *const *)(ent + 0x150) : NULL;
-          if (nargs == 1 && tvistab(&base[1])) {
-            const GCtab *t = tabV(&base[1]);
-#if defined(STARVEJIT) && LJ_GC64
-            if (tabref(t->metatable) == NULL && t->hmask == 0u && !sj_tab_is_shaped(t)) {
-#else
-            if (tabref(t->metatable) == NULL && t->hmask == 0u) {
-#endif
-              uint32_t asz = t->asize;
-              uint32_t ti;
-              int ok_tbl = 1;
-              int res = is_all ? 1 : 0;
-              for (ti = 1u; ti < asz; ti++) {
-                cTValue *v = arrayslot(t, ti);
-                if (tvisnil(v)) break;
-                if (!tvisstr(v)) { ok_tbl = 0; break; }
-                {
-                  int hit = (n > 0u && sj_tagset_contains_u32(tags, n, sj_luna_hash_gcstr_r27(strV(v))));
-                  if (!is_all && hit) { res = 1; break; }
-                  if (is_all && !hit) { res = 0; break; }
-                }
-              }
-              if (ok_tbl) {
-                setboolV(base, res);
-                L->top = base + 1;
-                return 1;
-              }
+          /* Only EntityScript unpacks tag tables. Fall through to
+             the native argument checks on the first non-string. */
+          int k, ok_args = 1;
+          int res = is_all ? 1 : 0;
+          for (k = 1; k <= nargs; k++) {
+            if (!tvisstr(&base[k])) {
+              ok_args = 0;
+              break;
             }
-          } else {
-            int k, ok_args = 1;
-            int res = is_all ? 1 : 0;
-            for (k = 1; k <= nargs; k++) {
-              if (tvisnil(&base[k]) || !tvisstr(&base[k])) {
-                ok_args = 0;
-                break;
-              }
-              {
-                int hit = (n > 0u && sj_tagset_contains_u32(tags, n, sj_luna_hash_gcstr_r27(strV(&base[k]))));
-                if (!is_all && hit) { res = 1; break; }
-                if (is_all && !hit) { res = 0; break; }
-              }
+            {
+              int hit = (n > 0u && sj_tagset_contains_u32(tags, n, sj_luna_hash_gcstr_r27(strV(&base[k]))));
+              if (!is_all && hit) { res = 1; break; }
+              if (is_all && !hit) { res = 0; break; }
             }
-            if (ok_args) {
-              setboolV(base, res);
-              L->top = base + 1;
-              return 1;
-            }
+          }
+          if (ok_args) {
+            setboolV(base, res);
+            L->top = base + 1;
+            return 1;
           }
         }
       }
@@ -2118,18 +2127,6 @@ static int install_opt_empu_flush_r29(void)
   return ok;
 }
 
-SJ_OPT_API int sj_wake_should_predefer_heavy(int fifo_active, int sim_playing,
-                                             int is_exempt,
-                                             uint64_t frame_elapsed_ns,
-                                             uint64_t heavy_defer_ns)
-{
-  if (!fifo_active || !sim_playing || is_exempt)
-    return 0;
-  if (heavy_defer_ns == 0 || frame_elapsed_ns < heavy_defer_ns)
-    return 0;
-  return 1;
-}
-
 #if defined(STARVEJIT_HAS_TABLE_HELPERS)
 
 static lua_State    *g_pw_L = NULL;
@@ -2887,10 +2884,10 @@ SJ_OPT_API int sj_opt_ut_try_skip_pw_capi_only(void *phys_comp, int in_batch,
 #ifndef STARVEJIT_OPT_UNIT_TEST
 static int install_opt_phys_wake_skip(void)
 {
-  /* Exact 27 bytes at 0x1295c8..0x1295e2 in cPhysicsComponent::UpdateActiveState */
+  /* Exact 27 bytes in cPhysicsComponent::UpdateActiveState */
   static const uint8_t p_wake[27] = {
     0x48,0x8b,0x43,0x18,
-    0x48,0x8d,0x15,0xe1,0xbe,0x31,0x00,
+    0x48,0x8d,0x15, SJ_REL32_BYTES(DST_OFF_STR_ON_PHYSICS_WAKE, DST_OFF_PHYS_WAKE_SITE + 11UL),
     0x48,0x8b,0xa8,0xc8,0x00,0x00,0x00,
     0x48,0x8b,0xbd,0xd8,0x00,0x00,0x00,
     0xeb,0x86

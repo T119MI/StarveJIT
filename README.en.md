@@ -12,7 +12,9 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-Current release: **v1.2.7** · Supported build: **DST Build 765779 (64-bit)** — Windows (Client & Self-Hosted), Linux / Steam Deck (Proton), and Linux Dedicated Servers.
+**StarveJIT v1.2.8** supports 64-bit DST builds **768736, 768513 and 765779**. Each platform package selects the matching game build at startup. Use the Windows package for the client, hosted worlds, Windows dedicated servers and Proton on Linux or Steam Deck. Use the Linux server package for native dedicated servers.
+
+Keep your client and server on matching game versions. An unknown build runs with the game's original Lua runtime.
 
 ## Performance Comparison
 
@@ -104,6 +106,7 @@ make test       # Run automated test suite
 Useful environment variables (Windows & Linux; see [docs/env-vars.md](docs/env-vars.md) for the full reference):
 - `STARVEJIT_DST_DISABLE=1` — bypass injection and run Vanilla without uninstalling
 - `STARVEJIT_DST_JIT=0` — disable JIT compilation (interpreter mode only)
+- `STARVEJIT_DST_OPT_ANIM_MESH_CACHE=1` — test animation caching on Windows or Proton. It is off by default. Check layered animations and translucent effects when evaluating it.
 - `STARVEJIT_REPORTS=0` — disable crash reporting for this process (required during local dev/testing)
 
 Contributor & agent docs: [AGENTS.md](AGENTS.md) (architecture map, footguns & test matrix) · [REQUIREMENTS.md](REQUIREMENTS.md) · [docs/updating-dst-build.md](docs/updating-dst-build.md) · [docs/windows-crash-reporting.md](docs/windows-crash-reporting.md)

@@ -52,6 +52,7 @@ fi
 WIN64_DLL="$ROOT_DIR/lib/win64/dbghelp.dll"
 source "$SCRIPT_DIR/stage_reporter.sh"
 check_windows_imports "$WIN64_DLL"
+python3 "$ROOT_DIR/tools/dst_build/cli.py" check-runtime --so "$LINUX_DST_SO" --dll "$WIN64_DLL"
 
 for req in "$WIN64_DLL" "$LINUX_VM_SO" "$LINUX_DST_SO"; do
     if [[ ! -f "$req" ]]; then

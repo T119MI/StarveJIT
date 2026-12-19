@@ -760,11 +760,11 @@ SJ_OPT_API int sj_netcomp_comp_postser_inline_r24(uint8_t *comp,
   }
   if (v_rva == DST_OFF_VTBL_COMP_PHYSICS) {
     /* 0x1281f0 */
-    uint16_t d = *(const uint16_t *)(comp + 0xb4);
+    uint16_t d = *(const uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS);
     if (d != 0u) {
-      uint16_t s = *(const uint16_t *)(comp + 0xb2);
-      *(uint16_t *)(comp + 0xb2) = (uint16_t)(((d & 0xfbfcu) | s) ^ (d & 0x0403u));
-      *(uint16_t *)(comp + 0xb4) = 0u;
+      uint16_t s = *(const uint16_t *)(comp + SJ_PHYS_LIN_OFF_PRIOR_REP_FLAGS);
+      *(uint16_t *)(comp + SJ_PHYS_LIN_OFF_PRIOR_REP_FLAGS) = (uint16_t)(((d & 0xfbfcu) | s) ^ (d & 0x0403u));
+      *(uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS) = 0u;
     }
     return 1;
   }

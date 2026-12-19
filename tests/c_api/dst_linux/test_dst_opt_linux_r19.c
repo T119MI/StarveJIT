@@ -12,6 +12,8 @@
 
 #define STARVEJIT_OPT_UNIT_TEST 1
 #include "sj_dst_opt_linux.h"
+#include "builds/active_meta.inc"
+#include "builds/active_linux_rvas.inc"
 
 /* ------------------------------------------------------------------------- */
 /* 1. Opt 62A: Bounded read-only __index metatable-chain decision kernel     */
@@ -194,26 +196,26 @@ static void test_em_update_and_wallupdate_r19(void)
 static void test_rm3_send_serialize_r19(void)
 {
   /* Construct a synthetic PIE arena large enough to hold component vtables
-     at exact Build 765779 RVAs relative to pie_base! */
-  const size_t arena_sz = 0x520000u;
+     at exact active-build RVAs relative to pie_base! */
+  const size_t arena_sz = 0x540000u;
   uint8_t *arena = (uint8_t *)calloc(1, arena_sz);
   uintptr_t pie = (uintptr_t)arena;
-  void *getnet_null = (void *)(pie + 0x0a4270UL);
-  void *getnet_self = (void *)(pie + 0x06ea40UL);
+  void *getnet_null = (void *)(pie + DST_OFF_COMP_ASNET_NULL1);
+  void *getnet_self = (void *)(pie + DST_OFF_COMP_ASNET_THIS);
 
   assert(arena != NULL);
 
   /* Populate vtbl[0x88] for non-networked, 8 known networked, and 1 unknown networked */
-  *(void **)(arena + 0x514000UL + 0x88UL) = getnet_null; /* Non-networked comp */
-  *(void **)(arena + 0x518fe0UL + 0x88UL) = getnet_self; /* Transform */
-  *(void **)(arena + 0x516a98UL + 0x88UL) = getnet_self; /* AnimState */
-  *(void **)(arena + 0x518408UL + 0x88UL) = getnet_self; /* Physics */
-  *(void **)(arena + 0x517388UL + 0x88UL) = getnet_self; /* MiniMapEntity */
-  *(void **)(arena + 0x518708UL + 0x88UL) = getnet_self; /* Light */
-  *(void **)(arena + 0x517148UL + 0x88UL) = getnet_self; /* Net7148 */
-  *(void **)(arena + 0x517bf8UL + 0x88UL) = getnet_self; /* Net7BF8 */
-  *(void **)(arena + 0x516c28UL + 0x88UL) = getnet_self; /* Net6C28 */
-  *(void **)(arena + 0x5177c8UL + 0x88UL) = getnet_self; /* Unknown networked comp */
+  *(void **)(arena + 0x514000UL + 0x88UL)                      = getnet_null; /* Non-networked comp */
+  *(void **)(arena + DST_OFF_VTBL_COMP_TRANSFORM + 0x88UL)     = getnet_self; /* Transform */
+  *(void **)(arena + DST_OFF_VTBL_COMP_ANIMSTATE + 0x88UL)     = getnet_self; /* AnimState */
+  *(void **)(arena + DST_OFF_VTBL_COMP_PHYSICS + 0x88UL)       = getnet_self; /* Physics */
+  *(void **)(arena + DST_OFF_VTBL_COMP_MINIMAP + 0x88UL)       = getnet_self; /* MiniMapEntity */
+  *(void **)(arena + DST_OFF_VTBL_COMP_LIGHT + 0x88UL)         = getnet_self; /* Light */
+  *(void **)(arena + DST_OFF_VTBL_COMP_NET7148 + 0x88UL)       = getnet_self; /* Net7148 */
+  *(void **)(arena + DST_OFF_VTBL_COMP_NET7BF8 + 0x88UL)       = getnet_self; /* Net7BF8 */
+  *(void **)(arena + DST_OFF_VTBL_COMP_NET6C28 + 0x88UL)       = getnet_self; /* Net6C28 */
+  *(void **)(arena + DST_OFF_VTBL_COMP_SOUNDEMITTER + 0x88UL)  = getnet_self; /* Unknown networked comp */
 
   /* Test per-component cleanliness checks */
   {
@@ -228,7 +230,7 @@ static void test_rm3_send_serialize_r19(void)
 
     /* Transform (+0x1ba u16 + +0x30 parent override) */
     memset(comp, 0, sizeof(comp));
-    *(void **)comp = (void *)(pie + 0x518fe0UL);
+    *(void **)comp = (void *)(pie + DST_OFF_VTBL_COMP_TRANSFORM);
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 1);
     *(uint16_t *)(comp + 0x1ba) = 1u;
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 0);
@@ -241,42 +243,42 @@ static void test_rm3_send_serialize_r19(void)
 
     /* AnimState (+0xa0 u32) */
     memset(comp, 0, sizeof(comp));
-    *(void **)comp = (void *)(pie + 0x516a98UL);
+    *(void **)comp = (void *)(pie + DST_OFF_VTBL_COMP_ANIMSTATE);
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 1);
     *(uint32_t *)(comp + 0xa0) = 0x10u;
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 0);
 
-    /* Physics (+0xb4 u16) */
+    /* Physics (dirty_rep_flags u16) */
     memset(comp, 0, sizeof(comp));
-    *(void **)comp = (void *)(pie + 0x518408UL);
+    *(void **)comp = (void *)(pie + DST_OFF_VTBL_COMP_PHYSICS);
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 1);
-    *(uint16_t *)(comp + 0xb4) = 0x04u;
+    *(uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS) = 0x04u;
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 0);
 
     /* MiniMapEntity (+0x3a u8) */
     memset(comp, 0, sizeof(comp));
-    *(void **)comp = (void *)(pie + 0x517388UL);
+    *(void **)comp = (void *)(pie + DST_OFF_VTBL_COMP_MINIMAP);
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 1);
     comp[0x3a] = 1u;
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 0);
 
     /* Light (+0x38 u8) */
     memset(comp, 0, sizeof(comp));
-    *(void **)comp = (void *)(pie + 0x518708UL);
+    *(void **)comp = (void *)(pie + DST_OFF_VTBL_COMP_LIGHT);
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 1);
     comp[0x38] = 2u;
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 0);
 
     /* Net7148 (+0x4d u8) */
     memset(comp, 0, sizeof(comp));
-    *(void **)comp = (void *)(pie + 0x517148UL);
+    *(void **)comp = (void *)(pie + DST_OFF_VTBL_COMP_NET7148);
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 1);
     comp[0x4d] = 1u;
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 0);
 
     /* Net7BF8 (+0x20 & 0x02) */
     memset(comp, 0, sizeof(comp));
-    *(void **)comp = (void *)(pie + 0x517bf8UL);
+    *(void **)comp = (void *)(pie + DST_OFF_VTBL_COMP_NET7BF8);
     comp[0x20] = 0x04u; /* bit 2 (initial-only) does NOT trigger incremental! */
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 1);
     comp[0x20] = 0x02u;
@@ -284,14 +286,14 @@ static void test_rm3_send_serialize_r19(void)
 
     /* Net6C28 (+0x158 u8) */
     memset(comp, 0, sizeof(comp));
-    *(void **)comp = (void *)(pie + 0x516c28UL);
+    *(void **)comp = (void *)(pie + DST_OFF_VTBL_COMP_NET6C28);
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 1);
     comp[0x158] = 1u;
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 0);
 
     /* Unknown networked component -> ALWAYS returns 0 (safe stock fallback!) */
     memset(comp, 0, sizeof(comp));
-    *(void **)comp = (void *)(pie + 0x5177c8UL);
+    *(void **)comp = (void *)(pie + DST_OFF_VTBL_COMP_SOUNDEMITTER);
     assert(sj_netcomp_comp_is_clean_r19(comp, pie) == 0);
   }
 
@@ -303,8 +305,8 @@ static void test_rm3_send_serialize_r19(void)
     memset(c_tr, 0, sizeof(c_tr));
     memset(c_anim, 0, sizeof(c_anim));
     memset(c_nonet, 0, sizeof(c_nonet));
-    *(void **)c_tr    = (void *)(pie + 0x518fe0UL);
-    *(void **)c_anim  = (void *)(pie + 0x516a98UL);
+    *(void **)c_tr    = (void *)(pie + DST_OFF_VTBL_COMP_TRANSFORM);
+    *(void **)c_anim  = (void *)(pie + DST_OFF_VTBL_COMP_ANIMSTATE);
     *(void **)c_nonet = (void *)(pie + 0x514000UL);
     *(void ***)(ent + 0xd0) = comps;
     *(void ***)(ent + 0xd8) = comps + 3;

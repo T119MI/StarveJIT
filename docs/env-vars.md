@@ -54,6 +54,13 @@ Boolean toggles generally treat `"0"` (or case-insensitive `0`/`false`/`off`/`no
 | `STARVEJIT_DST_CLIENT_NET_BUDGET_MS` | `5.0` | Per-frame millisecond budget for Client Opt 3 (`NetPace` packet-boundary pacing & `PhysDefer` 16-body Bullet wake slices). Set to `0` to disable Opt 3 pacing. Note: `CONSTRUCT..SERIALIZE` within a single packet always completes atomically regardless of budget. |
 | `STARVEJIT_DST_OPT_BLOOM_CULL` | `1` (ON) | Set to `0` to disable Opt 7 bit-identical bloom occluder culling. |
 | `STARVEJIT_DST_OPT_UNIFORM_CACHE` | `1` (ON) | Set to `0` to disable Opt 8 GLES2 uniform value/hash cache and `fastanim_bones` trim. |
+| `STARVEJIT_DST_OPT_ANIM_MESH_CACHE` | `0` | Set to `1` to test the Windows / Proton animation mesh cache. Verify `AnimMeshCache=ON` and a first upload in the client log. Original triangle boundaries are retained. |
+| `STARVEJIT_DST_OPT_RENDERBUFFER_RELEASE` | `0` | Test renderbuffer cleanup independently of mesh caching. |
+| `STARVEJIT_DST_ANIM_COMPOSITE` | `0` | Apply opacity to the whole cached object. Overlapping translucent layers can look different. |
+| `STARVEJIT_DST_ANIM_MESH_ENTRIES` | `8192` | Cache capacity. Smaller choices are `512` and `4096`. |
+| `STARVEJIT_DST_ANIM_MESH_PAGES` | `5` | Maximum atlas pages per mesh. Accepts 2 through 5. |
+
+The following switches only affect an enabled mesh cache. Use `0` to isolate a rendering problem with symbol effects (`STARVEJIT_DST_ANIM_SYMBOL_EFFECTS`), stencil passes (`STARVEJIT_DST_ANIM_STENCIL`), transparent draws (`STARVEJIT_DST_ANIM_SKIP_TRANSPARENT`), attached animations (`STARVEJIT_DST_ANIM_CHILDREN`), siblings (`STARVEJIT_DST_ANIM_SIBLINGS`) or child advancement (`STARVEJIT_DST_ANIM_CHILD_ADVANCE`). Unavailable shader paths use the original draw routine.
 
 ### Win64 Unified Dual-Profile Engine (`dst/opt/sj_dst_opt_win64_server.c`)
 
@@ -70,7 +77,9 @@ Master switch is `STARVEJIT_DST_ENGINE_OPT=0`. Individual optimizations follow t
 - Descriptive toggle: `STARVEJIT_DST_OPT_<FEATURE>=0` (e.g. `STARVEJIT_DST_OPT_PHYS_SLEEP_SKIP=0`, `STARVEJIT_DST_OPT_MULTITAG_FAST=0`, `STARVEJIT_DST_OPT_PREFAULT_IDLE_R33=0`).
 - Historical per-round kill switch: `STARVEJIT_NO_OPT<NN><LETTER>=1` (covering Rounds 19–34 / Opts `60A`–`75D`, plus `STARVEJIT_NO_PREFAULT_IDLE=1`).
 
-To list every active toggle for a specific optimization, grep `env_opt_enabled` in `dst/opt/linux/`.
+Linux dispatches observable `OnEntityWake` and `OnEntitySleep` callbacks synchronously. `STARVEJIT_DST_OPT_EVENT_WAKE_SKIP` controls the checks for work that can be skipped. The legacy `STARVEJIT_DST_OPT_WAKE_PACE=0` and `STARVEJIT_DST_OPT_WAKE_BUDGET=0` still opt out of the sleep hook. Positive budgets no longer defer callbacks to later ticks.
+
+To list the active toggles for a specific optimization, check `dst/opt/linux/21_profiler_aba_init.inc`.
 
 ---
 
@@ -84,6 +93,6 @@ To list every active toggle for a specific optimization, grep `env_opt_enabled` 
 | `SJ_REPORTER_DIR` / `SJ_REPORTER_LINUX_DIR` | `tools/release/stage_reporter.sh` | Override production reporter staging directories (`lib/win64/StarveJIT` / `lib/StarveJIT`) during `package_release.sh` / `package_workshop.sh`. |
 | `STARVEJIT_DST_BIN_DIR` / `STARVEJIT_PGO_EXTRA_LUA` | `tools/release/build_pgo.sh` | Override Linux DST Dedicated Server `bin64/` path or add extra Lua training scripts during 3-stage PGO+LTO builds. |
 | `STARVEJIT_SERVER_DIR` | `tools/install.sh` | Override Linux dedicated server install directory. |
-| `DST_WIN64_SERVER` / `DST_WIN64_CLIENT` | `tools/verify_win64_rvas.py`, `tests/dst/test_win64_rvas.py` | Paths to Build 765779 Win64 Server and Client executables for PE64 RVA & disassembly verification. |
+| `DST_WIN64_SERVER` / `DST_WIN64_CLIENT` | `tools/verify_win64_rvas.py`, `tests/dst/test_win64_rvas.py` | Paths to matching Win64 Server and Client executables for PE64 RVA & disassembly verification. |
 | `STARVEJIT_WINE` | `tests/run_tests_win64.py` | Explicit path to `wine64`/`wine` binary for standalone Win64 VM smoke tests. |
 | `SJ_REPORTER_TEST_BIN` / `SJ_REPORTER_WINE` | `tests/reporter/test_reporter.py` | Override reporter test build dir and opt into Wine execution for reporter fixtures. |

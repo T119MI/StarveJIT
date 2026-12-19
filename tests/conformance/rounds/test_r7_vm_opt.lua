@@ -371,7 +371,7 @@ do
 end
 
 -- =========================================================================
--- 5. Track 7A-bis Fix #1: No-op t[missing_key] = nil elides NEWREF/rehash
+-- 5. Track 7A-bis: reuse tombstones in hot wait lists
 -- =========================================================================
 do
   local jit_on = (starvejit ~= nil and starvejit.status()) or (jit ~= nil and jit.status())
@@ -413,7 +413,23 @@ do
   for w = 1, 100 do
     assert_eq(waiters[w].keep, w, "existing key preserved after missing-key nil stores")
     assert_eq(waiters[w][keys[1]], nil, "missing key still nil")
+    -- Lua 5.1 permits continuing next() from the last key even after a nil write.
+    assert(pcall(next, waiters[w], keys[#keys]))
   end
+  local notified = 0
+  setmetatable(waiters[5], { __newindex = function(_, key, value)
+    assert(key == keys[1] and value == nil)
+    notified = notified + 1
+  end })
+  waiters[6].other = 42
+  waiters[7][keys[1]] = 1
+  clear_waiters(waiters, {keys[1]})
+  assert_eq(notified, 1, "new metatable after warmup")
+  assert_eq(waiters[6].other, 42, "changed hash layout after warmup")
+  assert_eq(waiters[7][keys[1]], nil, "delete a live key after warmup")
+  waiters[8][keys[1]] = 42
+  collectgarbage("collect")
+  assert_eq(waiters[8][keys[1]], 42, "reuse tombstone for a live key")
 
   -- 5b. Also test empty hash part (hmask == 0) missing-key nil stores!
   local empty_tabs = {}
@@ -597,12 +613,19 @@ end
 do
   local jit_on = (starvejit ~= nil and starvejit.status()) or (jit ~= nil and jit.status())
   if newproxy and io and io.tmpfile then
+    local function open_temp_iofile(suffix)
+      local f = io.tmpfile()
+      if f then return f, nil end
+      local dir = (os and (os.getenv("TEMP") or os.getenv("TMP"))) or "."
+      local p = dir .. "/sj_r7_iofile_" .. tostring(suffix) .. ".tmp"
+      return assert(io.open(p, "w+b")), p
+    end
     local finalized = 0
     local u = newproxy(true)
     getmetatable(u).__gc = function()
       finalized = finalized + 1
     end
-    local fh = assert(io.tmpfile())
+    local fh, fh_path = open_temp_iofile("1")
     local mt = getmetatable(fh)
     local orig_idx = mt.__index
     -- Special userdata (UDTYPE_IO_FILE) treats mt.__index as immutable and embeds
@@ -625,6 +648,7 @@ do
     -- Restore original file metatable and drop ALL strong Lua references to idx_tbl & u!
     mt.__index = orig_idx
     fh:close()
+    if fh_path and os and os.remove then os.remove(fh_path) end
     fh = nil
     mt = nil
     idx_tbl = nil
@@ -654,13 +678,14 @@ do
     assert_eq(weak_v.ud, nil, "weak-table ud entry must be cleared")
 
     -- Verify read_tag was safely unpatched and still executes cleanly after eviction.
-    local fh2 = assert(io.tmpfile())
+    local fh2, fh2_path = open_temp_iofile("2")
     local mt2 = getmetatable(fh2)
     local orig2 = mt2.__index
     mt2.__index = setmetatable({ tag = 5 }, { __index = orig2 })
     assert_eq(read_tag(fh2), 1000, "read_tag must still work after dead-GCtab trace eviction")
     mt2.__index = orig2
     fh2:close()
+    if fh2_path and os and os.remove then os.remove(fh2_path) end
     read_tag = nil
     collectgarbage("collect")
   end

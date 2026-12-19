@@ -82,6 +82,34 @@ do
   force_old()
 end
 
+-- A callback table outlives its short-lived, dynamically named entries.
+-- Dropping a key before a GC step must not make the next one invisible.
+do
+  local function callback() end
+  local callbacks = {
+    pace = callback, ["pace.last"] = callback,
+    busy = callback, ["trace.flags"] = callback,
+  }
+  local function cycle(i)
+    local key = "wait" .. i
+    callbacks[key] = callback
+    assert(rawget(callbacks, key) == callback and callbacks[key] == callback,
+           "lost callback " .. key)
+    callbacks[key] = nil
+  end
+  force_old()
+  for i = 1, 128 do
+    cycle(i)
+    collectgarbage("step", 8192)
+  end
+  local remaining = 0
+  for key, fn in pairs(callbacks) do
+    assert(callbacks[key] == fn and fn == callback)
+    remaining = remaining + 1
+  end
+  assert(remaining == 4)
+end
+
 -- =========================================================================
 -- 2. Old -> Young mutations: Closed Upvalues (BC_USETV, BC_USETS, JIT IR_OBAR,
 --    debug.setupvalue, debug.upvaluejoin)

@@ -227,6 +227,9 @@
   _(BSHR,	dst,	var,	var,	___) \
   _(BSAR,	dst,	var,	var,	___) \
   \
+  /* Open one FR2 slot after a compact multi-result argument list. */ \
+  _(FR2,        base,   ___,    lit,    ___) \
+  \
   /* Function headers. I/J = interp/JIT, F/V/C = fixarg/vararg/C func. */ \
   _(FUNCF,	rbase,	___,	___,	___) \
   _(IFUNCF,	rbase,	___,	___,	___) \

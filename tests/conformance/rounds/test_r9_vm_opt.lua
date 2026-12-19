@@ -85,7 +85,8 @@ do
   collectgarbage("collect")
   local base_kb = collectgarbage("count")
   local hold = {}
-  local ka, kb, kc = "pk_a", "pk_b", "pk_c"
+  -- Keep the measured allocation hash-backed in experimental shape mode.
+  local ka, kb, kc = true, "pk_b", "pk_c"
   for i = 1, 1500 do
     hold[i] = { [ka] = i, [kb] = i + 1, [kc] = i + 2 } -- 64B + 4*24B = 160B each
   end

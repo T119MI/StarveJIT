@@ -134,6 +134,15 @@ static void test_74a_preflush_dirty_buf(void)
   assert(sj_preflush_buf_find_head_r31(buf, owners[2]) == -1);
   assert(sj_preflush_buf_find_head_r31(buf, owners[3]) == -2);
 
+  /* SetPristine removed the queued owner. Its next write must requeue
+     without replaying either earlier write or disturbing another owner. */
+  sj_preflush_buf_unqueue_r31(buf, owners[0]);
+  assert(sj_preflush_buf_find_head_r31(buf, owners[0]) == -2);
+  assert(sj_preflush_buf_record_r31(buf, owners[0], nvs[0], &aq) && !aq);
+  head = sj_preflush_buf_find_head_r31(buf, owners[0]);
+  assert(head >= 0 && buf->nodes[head].nv == nvs[0] && buf->nodes[head].next == -1);
+  assert(sj_preflush_buf_record_r31(buf, owners[1], nvs[1], &aq) && aq);
+
   /* 2. O(1) generation-bump reset clears all entries without memset. */
   sj_preflush_buf_reset_r31(buf);
   assert(buf->gen == 2u);

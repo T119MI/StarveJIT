@@ -13,6 +13,22 @@ import sys
 import time
 from typing import Dict, List, Optional, Set
 
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parents[1])
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+from dst_build.schema import (  # noqa: E402
+    BuildBundle,
+    discover_binary_triple,
+    load_active_build,
+    load_build,
+    verify_triple_identities,
+)
+from dst_build.verify_all import (  # noqa: E402
+    ACTIVE_INC_MAP,
+    extract_c_int_defines,
+    preprocess_sj_conditionals,
+)
 from .binary_disasm import BinaryImage
 from .c_parser import parse_c_functions, read_repo_file, read_repo_file_any
 from .check_a_abi import run_check_a
@@ -28,7 +44,7 @@ from .rva_specs import (
 
 
 # ---------------------------------------------------------------------------
-# Default paths (repo-relative + SteamLibrary auto-discovery for Build 765779)
+# Default paths (repo-relative + SteamLibrary auto-discovery for active build)
 # ---------------------------------------------------------------------------
 DEFAULT_REPO = pathlib.Path(__file__).resolve().parents[2]
 
@@ -66,16 +82,10 @@ def _discover_repo_lib(repo: pathlib.Path, primary: str, fallback: str) -> pathl
     return p1
 
 
-DEFAULT_BIN_WIN64_CLI = _discover_steam_binary(
-    "DST_WIN64_CLI", "Don't Starve Together/bin64/dontstarve_steam_x64.exe"
-)
-DEFAULT_BIN_WIN64_SRV = _discover_steam_binary(
-    "DST_WIN64_SRV", "Don't Starve Together/bin64/dontstarve_dedicated_server_nullrenderer_x64.exe"
-)
-DEFAULT_BIN_LINUX_SRV = _discover_steam_binary(
-    "DST_LINUX_SRV",
-    "Don't Starve Together Dedicated Server/bin64/dontstarve_dedicated_server_nullrenderer_x64",
-)
+_DEFAULT_TRIPLE = discover_binary_triple()
+DEFAULT_BIN_WIN64_CLI = _DEFAULT_TRIPLE["windows_client"]
+DEFAULT_BIN_WIN64_SRV = _DEFAULT_TRIPLE["windows_server"]
+DEFAULT_BIN_LINUX_SRV = _DEFAULT_TRIPLE["linux_server"]
 DEFAULT_DBGHELP_DLL = _discover_repo_lib(
     DEFAULT_REPO, "build/dst/win64/dbghelp.dll", "lib/win64/dbghelp.dll"
 )
@@ -87,6 +97,13 @@ DEFAULT_LIBSTARVEJIT_SO = _discover_repo_lib(
 # ---------------------------------------------------------------------------
 # Full Verification Suite Runner & Reporting
 # ---------------------------------------------------------------------------
+def profile_overrides(build_id: str) -> Dict[str, str]:
+    return {
+        f"dst/builds/{active}": f"dst/builds/{build_id}/{name}"
+        for active, name in ACTIVE_INC_MAP.items()
+    }
+
+
 def run_verification_for_rev(
     repo: pathlib.Path,
     git_rev: str,
@@ -96,23 +113,28 @@ def run_verification_for_rev(
     dll_img: Optional[BinaryImage],
     so_img: Optional[BinaryImage],
     checks: Set[str],
+    bundle: Optional[BuildBundle] = None,
 ) -> Dict:
     t0 = time.perf_counter()
-    rvas_h = read_repo_file_any(
-        repo, ("dst/opt/sj_dst_win64_rvas.h", "dst/sj_dst_win64_rvas.h"), git_rev
-    )
-    win_c = read_repo_file_any(
-        repo, ("dst/opt/sj_dst_opt_win64_server.c", "dst/sj_dst_opt_win64_server.c"), git_rev
-    )
-    lin_c = read_repo_file_any(
-        repo, ("dst/opt/sj_dst_opt_linux.c", "dst/sj_dst_opt_linux.c"), git_rev
-    )
-    inj_win = read_repo_file_any(
-        repo, ("dst/inject/sj_dst_inject_win64.c", "dst/sj_dst_inject_win64.c"), git_rev
-    )
-    inj_lin = read_repo_file_any(
-        repo, ("dst/inject/sj_dst_inject.c", "dst/sj_dst_inject.c"), git_rev
-    )
+    overrides = profile_overrides(bundle.build_id) if bundle is not None else {}
+
+    def source(filename: str) -> str:
+        candidates = (f"dst/{filename}", f"dst/{pathlib.PurePosixPath(filename).name}")
+        return read_repo_file_any(repo, candidates, git_rev, overrides)
+
+    rvas_h = source("opt/sj_dst_win64_rvas.h")
+    win_c = source("opt/sj_dst_opt_win64_server.c")
+    lin_c = source("opt/sj_dst_opt_linux.c")
+    inj_win = source("inject/sj_dst_inject_win64.c")
+    inj_lin = source("inject/sj_dst_inject.c")
+    if bundle is not None and "SJ_DST_TARGET_BUILD_NUM" in rvas_h:
+        # The Win64 driver gets its layout macros through sj_dst_win64_rvas.h -> active_meta.inc.
+        meta = read_repo_file(repo, "dst/builds/active_meta.inc", git_rev, overrides=overrides)
+        defs = extract_c_int_defines(meta)
+        win_c = meta + preprocess_sj_conditionals(win_c, defs)
+        lin_c = preprocess_sj_conditionals(lin_c, defs)
+        inj_win = preprocess_sj_conditionals(inj_win, defs)
+        inj_lin = preprocess_sj_conditionals(inj_lin, defs)
 
     rvas_map = parse_win64_rvas(rvas_h)
     lin_defs = parse_linux_defines(lin_c)
@@ -141,7 +163,9 @@ def run_verification_for_rev(
             )
         )
     if not bin_lin.comp_vtables:
-        bin_lin.discover_component_vtables()
+        bin_lin.discover_component_vtables(
+            linux_anchors=bundle.linux_comp_anchors() if bundle is not None else None
+        )
     # Ensure sleep-predicate vtables & TrySleepEntity dispatchers discovered on all 3 binaries
     if not bin_srv.sleep_vtables:
         bin_srv.discover_sleep_predicate_vtables()
@@ -208,13 +232,13 @@ def run_verification_for_rev(
         )
         b_vm_dll = run_check_b(
             dll_img,
-            {s: [f"VM:{s}"] for s in vm_nofpr_syms if s in dll_img.sym_to_rva},
+            {s: [f"VM:{s}"] for s in vm_nofpr_syms if s in dll_img.sym_to_rvas},
             [],
             [],
         )
         b_vm_so = run_check_b(
             so_img,
-            {s: [f"VM:{s}"] for s in vm_nofpr_syms if s in so_img.sym_to_rva},
+            {s: [f"VM:{s}"] for s in vm_nofpr_syms if s in so_img.sym_to_rvas},
             [],
             [],
         )
@@ -241,9 +265,10 @@ def run_verification_for_rev(
 
     if "C" in checks:
         tc0 = time.perf_counter()
-        c_srv = run_check_c(bin_srv, win_calls, srv_sinks, use_cli_rva=False)
-        c_cli = run_check_c(bin_cli, win_calls, cli_sinks, use_cli_rva=True)
-        c_lin = run_check_c(bin_lin, lin_calls, lin_sinks, use_cli_rva=False)
+        allowlist = bundle.check_c_allowlist() if bundle is not None else None
+        c_srv = run_check_c(bin_srv, win_calls, srv_sinks, use_cli_rva=False, allowlist=allowlist)
+        c_cli = run_check_c(bin_cli, win_calls, cli_sinks, use_cli_rva=True, allowlist=allowlist)
+        c_lin = run_check_c(bin_lin, lin_calls, lin_sinks, use_cli_rva=False, allowlist=allowlist)
         res["check_c_seconds"] = round(time.perf_counter() - tc0, 3)
 
         def ser_c(lst: List[CheckCFinding]) -> List[Dict]:
@@ -381,6 +406,10 @@ def evaluate_strict_failures(res: Dict) -> List[str]:
                 failures.append(f"Check B [{lname}]: {len(bad)} NOFPRCLOBBER violation(s)")
     if "check_c" in res:
         for bname, items in res["check_c"].items():
+            # A changed game binary can erase the virtual edges under test.
+            for key in ("comp_vtables", "sleep_vtables", "sleep_dispatchers"):
+                if not res.get("counts", {}).get(f"{bname}_{key}"):
+                    failures.append(f"Check C [{bname}]: no {key} discovered")
             ung = [x for x in items if x["status"] == "UNGUARDED_REENTRY"]
             part = [x for x in items if x["status"] == "PARTIAL_GUARD"]
             if ung:
@@ -400,16 +429,18 @@ def main() -> int:
     )
     ap.add_argument("--recall-v115", action="store_true", help="Run BOTH v1.1.5 recall and target rev scan")
     ap.add_argument("--checks", default="A,B,C", help="Comma-separated checks to run (A,B,C)")
-    ap.add_argument("--bin-cli", type=pathlib.Path, default=DEFAULT_BIN_WIN64_CLI)
-    ap.add_argument("--bin-srv", type=pathlib.Path, default=DEFAULT_BIN_WIN64_SRV)
-    ap.add_argument("--bin-lin", type=pathlib.Path, default=DEFAULT_BIN_LINUX_SRV)
+    ap.add_argument("--build", default=None, help="Target DST build ID (default: active build)")
+    ap.add_argument("--dst-dir", default=None, help="Directory holding all 3 target DST binaries")
+    ap.add_argument("--bin-cli", type=pathlib.Path, default=None)
+    ap.add_argument("--bin-srv", type=pathlib.Path, default=None)
+    ap.add_argument("--bin-lin", type=pathlib.Path, default=None)
     ap.add_argument("--dll", type=pathlib.Path, default=DEFAULT_DBGHELP_DLL)
     ap.add_argument("--so", type=pathlib.Path, default=DEFAULT_LIBSTARVEJIT_SO)
     ap.add_argument("--json", type=pathlib.Path, default=None, help="Optional JSON output path")
     ap.add_argument(
         "--require-dst",
         action="store_true",
-        help="Fail with exit code 2 if DST Build 765779 game binaries are not present",
+        help="Fail with exit code 2 if target DST game binaries are not present",
     )
     ap.add_argument(
         "--strict",
@@ -418,10 +449,35 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    bundle = load_build(args.build, repo=args.repo) if args.build else load_active_build(repo=args.repo)
+    # Only an implicit Steam installation (no explicit flags or DST_* env vars) may auto-skip.
+    require_inputs = args.require_dst or any(
+        arg is not None for arg in (args.dst_dir, args.build, args.bin_lin, args.bin_srv, args.bin_cli)
+    ) or any(
+        os.environ.get(key)
+        for key in (
+            "DST_DIR",
+            "DST_LINUX_SRV",
+            "DST_LINUX_SERVER",
+            "DST_WIN64_SRV",
+            "DST_WIN64_SERVER",
+            "DST_WIN64_CLI",
+            "DST_WIN64_CLIENT",
+        )
+    )
+    triple = discover_binary_triple(
+        bin_lin=args.bin_lin,
+        bin_srv=args.bin_srv,
+        bin_cli=args.bin_cli,
+        dst_dir=args.dst_dir,
+    )
+    args.bin_lin = triple["linux_server"]
+    args.bin_srv = triple["windows_server"]
+    args.bin_cli = triple["windows_client"]
+
     checks = {c.strip().upper() for c in args.checks.split(",") if c.strip()}
     t_total = time.perf_counter()
 
-    # Auto-skip cleanly on machines without Steam DST Build 765779 installed unless --require-dst
     missing_dst = [
         (label, p)
         for label, p in (
@@ -433,14 +489,29 @@ def main() -> int:
     ]
     if missing_dst:
         desc = ", ".join(f"{lbl}={p}" for lbl, p in missing_dst)
-        if args.require_dst:
-            print(f"[ERROR] Missing required DST Build 765779 binary(ies): {desc}", file=sys.stderr)
+        if require_inputs:
+            print(f"[ERROR] Missing required DST Build {bundle.build_id} binary(ies): {desc}", file=sys.stderr)
             return 2
         print(
-            f"[SKIP] DST Build 765779 binary(ies) not found ({desc}); "
+            f"[SKIP] DST Build {bundle.build_id} binary(ies) not found ({desc}); "
             f"skipping static binary CFG verification (pass --require-dst to fail)."
         )
         return 0
+
+    ok_id, id_sums, id_errs = verify_triple_identities(bundle, triple, repo=args.repo)
+    for role_nm, id_desc in id_sums.items():
+        print(f"[IDENTITY] {role_nm}: {id_desc}")
+    if not ok_id:
+        if not require_inputs:
+            # Auto-discovered local Steam install does not match target build (e.g. mixed 768513/765779)
+            print(
+                f"[SKIP] Local Steam binaries do not match active DST Build {bundle.build_id} "
+                f"({'; '.join(id_errs)}); pass --dst-dir or --require-dst.",
+            )
+            return 0
+        for ie in id_errs:
+            print(f"[ERROR] {ie}", file=sys.stderr)
+        return 2
 
     if "B" in checks:
         missing_libs = [
@@ -457,7 +528,7 @@ def main() -> int:
             )
             return 2
 
-    print("Loading & disassembling Build 765779 binaries...")
+    print(f"Loading & disassembling Build {bundle.build_id} binaries...")
     t_load = time.perf_counter()
     bin_srv = BinaryImage("win64_srv", args.bin_srv, is_pe=True, abi="win64")
     bin_cli = BinaryImage("win64_cli", args.bin_cli, is_pe=True, abi="win64")
@@ -481,13 +552,13 @@ def main() -> int:
         all_out["runs"]["v1.1.5"] = res_115
 
         res_target = run_verification_for_rev(
-            args.repo, args.rev, bin_cli, bin_srv, bin_lin, dll_img, so_img, checks
+            args.repo, args.rev, bin_cli, bin_srv, bin_lin, dll_img, so_img, checks, bundle=bundle
         )
         print_summary(res_target)
         all_out["runs"][args.rev] = res_target
     else:
         res_target = run_verification_for_rev(
-            args.repo, args.rev, bin_cli, bin_srv, bin_lin, dll_img, so_img, checks
+            args.repo, args.rev, bin_cli, bin_srv, bin_lin, dll_img, so_img, checks, bundle=bundle
         )
         print_summary(res_target)
         all_out["runs"][args.rev] = res_target

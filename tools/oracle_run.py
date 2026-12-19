@@ -47,14 +47,31 @@ DEFAULT_LINUX_DST_CANDIDATES = (
 
 
 def find_linux_dst_dir(explicit: Path | None) -> Path:
+    if explicit is None:
+        env_dir = os.environ.get("DST_LINUX_DIR") or os.environ.get("DST_DIR")
+        if env_dir:
+            explicit = Path(env_dir)
+
     if explicit:
         p = explicit / "bin64" if (explicit / "bin64/dontstarve_dedicated_server_nullrenderer_x64").is_file() else explicit
         if (p / "dontstarve_dedicated_server_nullrenderer_x64").is_file():
             return p
         raise SystemExit(f"ERROR: DST Linux dedicated server binary not found under {explicit}")
+
+    # A stale first Steam library must not hide a usable compatibility build.
+    # Explicit paths above always win, including out-of-tree test fixtures.
+    from dst_build.schema import get_supported_build_ids
+    by_build = {}
     for cand in DEFAULT_LINUX_DST_CANDIDATES:
         if (cand / "dontstarve_dedicated_server_nullrenderer_x64").is_file():
-            return cand
+            version_file = cand.parent / "version.txt"
+            version = version_file.read_text(encoding="utf-8").strip() if version_file.is_file() else None
+            by_build.setdefault(version, cand)
+    if by_build:
+        for version in get_supported_build_ids(REPO_ROOT):
+            if version in by_build:
+                return by_build[version]
+        return next(iter(by_build.values()))
     raise SystemExit("ERROR: Could not locate Linux DST Dedicated Server; pass --dst-dir <bin64_dir>")
 
 
@@ -64,6 +81,22 @@ def free_udp_port() -> int:
     port = s.getsockname()[1]
     s.close()
     return port
+
+
+def free_lan_udp_port() -> int:
+    # DST offline/LAN mode clamps server_port outside [10998, 11018] back to 10999.
+    for port in range(11018, 10997, -1):
+        ok = True
+        for host in ("0.0.0.0", "127.0.0.1"):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                try:
+                    sock.bind((host, port))
+                except OSError:
+                    ok = False
+                    break
+        if ok:
+            return port
+    raise RuntimeError("No free UDP server_port available in DST LAN range [10998, 11018]")
 
 
 def lua_quote(s: str) -> str:
@@ -95,7 +128,7 @@ def prepare_isolated_cluster(storage_root: Path, mod_spec: str | None) -> Path:
     )
     (master / "server.ini").write_text(
         "[NETWORK]\n"
-        f"server_port = {free_udp_port()}\n"
+        f"server_port = {free_lan_udp_port()}\n"
         "[SHARD]\n"
         "is_master = true\n"
         "name = Master\n"

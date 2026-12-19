@@ -100,7 +100,16 @@ static void test_find_ent_tags_and_classified(void)
 
 static void test_find_ent_sort_items(void)
 {
-  static const size_t sizes[] = { 0, 1, 2, 3, 17, 24, 25, 64, 512 };
+  /* Stock Linux 765779 query permutations, in spatial scan indices.
+     Moondial uses the first matching stack, including at equal distance. */
+  static const uint8_t same17[] = {
+    9,17,16,15,14,13,12,11,10,1,8,7,6,5,4,3,2
+  };
+  static const uint8_t same48[] = {
+    37,26,27,28,29,30,31,32,33,34,35,36,25,38,39,40,41,42,43,44,45,46,47,48,
+    13,2,3,4,5,6,7,8,9,10,11,12,1,14,15,16,17,18,19,20,21,22,23,24
+  };
+  static const size_t sizes[] = { 0, 1, 2, 3, 16, 17, 24, 25, 48, 64, 512 };
   size_t si;
   uint32_t rng = 0xdeadbeefu;
 
@@ -131,14 +140,25 @@ static void test_find_ent_sort_items(void)
     for (i = 1; i < n; i++)
       assert(arr[i - 1].dist2 <= arr[i].dist2);
 
-    /* All identical (degenerate pivot test) */
-    for (i = 0; i < n; i++) {
-      arr[i].dist2 = 42.0f;
-      arr[i].guid = (uint32_t)(i + 1u);
+    /* Repeated query, same ties with new GUIDs, then a different order. */
+    for (uint32_t base = 0; base <= 1000; base += 1000) {
+      const uint8_t *order = n == 17 ? same17 : n == 48 ? same48 : NULL;
+      for (i = 0; i < n; i++) {
+        arr[i].dist2 = 42.0f + base;
+        arr[i].guid = (uint32_t)(base + i + 1u);
+      }
+      sj_find_ent_sort_items(arr, n);
+      for (i = 0; i < n; i++) {
+        assert(arr[i].dist2 == 42.0f + base);
+        if (order) assert(arr[i].guid == base + order[i]);
+        if (n <= 16) assert(arr[i].guid == base + i + 1u);
+      }
     }
+    for (i = 0; i < n; i++)
+      arr[i].dist2 = (float)arr[i].guid;
     sj_find_ent_sort_items(arr, n);
     for (i = 0; i < n; i++)
-      assert(arr[i].dist2 == 42.0f);
+      assert(arr[i].guid == 1001u + i);
 
     free(arr);
   }

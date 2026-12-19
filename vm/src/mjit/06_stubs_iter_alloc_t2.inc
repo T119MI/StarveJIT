@@ -162,20 +162,23 @@
         e_add32_ri(c, X_RDX, 1);
         { uint32_t j = e_jmp_rel32(c); e_patch_rel32(c, j, hash_lp); }
       }
-      /* Shaped table dense inline ITERN scan (asize == 0, rdx = slot index)! */
+      /* Shaped table dense inline ITERN scan (asize == 0, rdx = traversal index)! */
       e_patch_here(c, j_it_sh);
       e_mov_rm(c, X_R11, X_RCX, OFS_TAB_NODE);
-      e_movzx8_rm(c, X_R10, X_R11, OFS_SHAPE_NKEYS);
-      e_mov_rm(c, X_R11, X_R11, OFS_SHAPE_KEYS);
+      e_movzx8_rm(c, X_R10, X_R11, OFS_SHAPE_SPAN);
       e_mov_rm(c, X_RCX, X_RCX, OFS_TAB_ARRAY);
       {
         uint32_t sh_lp = (uint32_t)c->len;
         e_cmp32_rr(c, X_RDX, X_R10);
         j_sh_done = e_jcc_rel32(c, MJIT_CC_AE);
-        e_mov_rm_sib(c, X_R9, X_RCX, X_RDX, 3, 0);
+        e_movzx8_rm_sib(c, X_R8, X_R11, X_RDX, 0, (int32_t)offsetof(SJShape, order));
+        e_cmp32_ri(c, X_R8, 0xff);
+        uint32_t hole = e_jcc_rel32(c, MJIT_CC_E);
+        e_mov_rm_sib(c, X_R9, X_RCX, X_R8, 3, 0);
         e_cmp_ri(c, X_R9, -1);
         j_sh_nil = e_jcc_rel32(c, MJIT_CC_E);
-        e_mov_rm_sib(c, X_RAX, X_R11, X_RDX, 3, 0);
+        e_mov_rm(c, X_R11, X_R11, OFS_SHAPE_KEYS);
+        e_mov_rm_sib(c, X_RAX, X_R11, X_R8, 3, 0);
         e_mov_ri64(c, X_R8, (uint64_t)LJ_TSTR << 47);
         e_or_rr(c, X_RAX, X_R8);
         e_mov_mr_sib(c, R_BASE, X_RSI, 3, 0, X_RAX);
@@ -184,6 +187,7 @@
         e_mov32_mr_sib(c, R_BASE, X_RSI, 3, -8, X_RDX);
         e_mov_ri32(c, X_RAX, 1);
         e_ret(c);
+        e_patch_here(c, hole);
         e_patch_here(c, j_sh_nil);
         e_add32_ri(c, X_RDX, 1);
         { uint32_t j = e_jmp_rel32(c); e_patch_rel32(c, j, sh_lp); }

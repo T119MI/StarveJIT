@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""StarveJIT Verifier #3: Automated Static Binary CFG Analyzer (Build 765779).
+"""StarveJIT Verifier #3: Automated Static Binary CFG Analyzer for supported DST builds.
 
 Thin CLI shim and backward-compatible symbol re-export layer backed by
 `tools/bin_cfg/`:

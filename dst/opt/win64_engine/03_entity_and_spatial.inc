@@ -599,95 +599,11 @@ SJ_SRV_API const SjMsvcSpatialCell *sj_srv_sh_cell_ht64_find(SjSrvShCellHt64 *ht
   return c;
 }
 
-/* Opt 8 v5 (R30B Opt 73B): 4-pass 8-bit LSD radix sort with automatic
-   trivial-byte pass-skip & -0.0f normalization (stable & IEEE-754 bit-exact
-   for all non-negative dist2 >= 0.0f). */
-static void sj_srv_find_ent_insertion_sort(SjSrvFindEntItem *a, size_t n)
-{
-  size_t i;
-  for (i = 1u; i < n; i++) {
-    SjSrvFindEntItem v = a[i];
-    size_t j = i;
-    while (j > 0u && a[j - 1u].dist2 > v.dist2) {
-      a[j] = a[j - 1u];
-      j--;
-    }
-    a[j] = v;
-  }
-}
+#include "../sj_dst_find_order.h"
 
 SJ_SRV_API void sj_srv_find_ent_radix_sort(SjSrvFindEntItem *items, size_t n)
 {
-  uint32_t cnt[4][256];
-  /* Sorting is a leaf operation: no Lua or host callbacks while borrowed.
-     Keep this separate from query results, which survive Lua allocation. */
-  static _Thread_local SjSrvFindEntItem radix_tmp[2048];
-  SjSrvFindEntItem *tmp = radix_tmp;
-  SjSrvFindEntItem *src = items;
-  SjSrvFindEntItem *dst;
-  int heap_tmp = 0;
-  size_t i;
-  int p;
-
-  if (!items || n <= 1u)
-    return;
-  if (n <= 24u) {
-    sj_srv_find_ent_insertion_sort(items, n);
-    return;
-  }
-  if (n > sizeof(radix_tmp) / sizeof(radix_tmp[0])) {
-    tmp = (SjSrvFindEntItem *)malloc(n * sizeof(SjSrvFindEntItem));
-    if (!tmp) {
-      sj_srv_find_ent_insertion_sort(items, n);
-      return;
-    }
-    heap_tmp = 1;
-  }
-
-  memset(cnt, 0, sizeof(cnt));
-  for (i = 0u; i < n; i++) {
-    uint32_t k;
-    memcpy(&k, &items[i].dist2, sizeof(k));
-    if (k == 0x80000000u) k = 0u; /* normalize -0.0f -> +0.0f */
-    cnt[0][k & 0xffu]++;
-    cnt[1][(k >> 8) & 0xffu]++;
-    cnt[2][(k >> 16) & 0xffu]++;
-    cnt[3][(k >> 24) & 0xffu]++;
-  }
-
-  dst = tmp;
-  for (p = 0; p < 4; p++) {
-    uint32_t *c = cnt[p];
-    uint32_t sum = 0u;
-    int b, skip = 0;
-    for (b = 0; b < 256; b++) {
-      uint32_t v = c[b];
-      if (v == (uint32_t)n) { skip = 1; break; }
-      c[b] = sum;
-      sum += v;
-    }
-    if (skip)
-      continue;
-    {
-      unsigned shift = (unsigned)(p * 8);
-      for (i = 0u; i < n; i++) {
-        uint32_t k;
-        memcpy(&k, &src[i].dist2, sizeof(k));
-        if (k == 0x80000000u) k = 0u;
-        dst[c[(k >> shift) & 0xffu]++] = src[i];
-      }
-      {
-        SjSrvFindEntItem *sw = src;
-        src = dst;
-        dst = sw;
-      }
-    }
-  }
-
-  if (src != items)
-    memcpy(items, src, n * sizeof(SjSrvFindEntItem));
-  if (heap_tmp)
-    free(tmp);
+  sj_fe_order(items, n);
 }
 
 /* =========================================================================
@@ -1556,8 +1472,7 @@ static int sj_srv_sim_find_entities_impl(void *sim_proxy, lua_State *L, int arg_
             }
           }
 
-          if (n > 1u)
-            sj_srv_find_ent_radix_sort(items, n);
+          sj_srv_find_ent_radix_sort(items, n);
 
           if (n == 0u) {
             if (items != stack_items)
@@ -1862,8 +1777,7 @@ static void *sj_srv_dir_sim_find_entities(void *sim_proxy, lua_State *L,
     return NULL;
   }
 
-  if (n > 1u)
-    sj_srv_find_ent_radix_sort(items, n);
+  sj_srv_find_ent_radix_sort(items, n);
 
   out_t = (GCtab *)starvejit_tab_new_array_nothrow(L, (uint32_t)n);
   if (!out_t || out_t->asize <= (uint32_t)n) {

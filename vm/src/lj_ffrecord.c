@@ -74,7 +74,7 @@ typedef void (LJ_FASTCALL *RecordFunc)(jit_State *J, RecordFFData *rd);
 /* Get runtime value of int argument. */
 static int32_t argv2int(jit_State *J, TValue *o)
 {
-  if (!lj_strscan_numberobj(o))
+  if (!lj_strscan_numberobjL(J->L, o))
     lj_trace_err(J, LJ_TRERR_BADTYPE);
   return numberVint(o);
 }
@@ -1179,7 +1179,8 @@ static int sj_direct_check_pre(jit_State *J, RecordFFData *rd,
     if (kind == SJ_DARG_OUT3_PTR || kind == SJ_DARG_LUA_STATE)
       continue;
     if (lidx >= nargs) {
-      if (kind == SJ_DARG_OPT_STR_PTR || kind == SJ_DARG_OPT_UDATA_THIS ||
+      if (kind == SJ_DARG_TRAILING_STR || kind == SJ_DARG_OPT_STR_PTR ||
+          kind == SJ_DARG_OPT_UDATA_THIS ||
           kind == SJ_DARG_OPT_TAB_PTR || kind == SJ_DARG_BOOL)
         continue;
       return 0;
@@ -1222,6 +1223,7 @@ static int sj_direct_check_pre(jit_State *J, RecordFFData *rd,
         return 0;
       break;
     case SJ_DARG_STR_PTR:
+    case SJ_DARG_TRAILING_STR:
     case SJ_DARG_STR_LEN:
       if (!tref_isstr(arg))
         return 0;
@@ -1514,6 +1516,7 @@ static int sj_record_direct_ccall(jit_State *J, const SJDirectEntry *de)
     case SJ_DARG_LUA_STATE:
       nargs_tr[i] = lj_ir_ggfload(J, IRT_PGC, GG_OFS(g.cur_L));
       break;
+    case SJ_DARG_TRAILING_STR:
     case SJ_DARG_OPT_STR_PTR:
       if (tref_isnil(tr))
         nargs_tr[i] = lj_ir_knull(J, IRT_PTR);
@@ -2508,6 +2511,12 @@ static int recff_metacall(jit_State *J, RecordFFData *rd, MMS mm)
   if (lj_record_mm_lookup(J, &ix, mm)) {  /* Has metamethod? */
     int errcode;
     TValue argv0;
+    if (mm == MM_tostring) {
+      lua_State *main = mainthread(J2G(J));
+      if (J->L != main) lj_trace_err(J, LJ_TRERR_NYIFFU);
+      emitir(IRTG(IR_EQ, IRT_THREAD), emitir(IRT(IR_LREF, IRT_THREAD), 0, 0),
+             lj_ir_kgc(J, obj2gco(main), IRT_THREAD));
+    }
     /* Temporarily insert metamethod below object. */
     J->base[1+LJ_FR2] = J->base[0];
     J->base[0] = ix.mobj;
@@ -2611,7 +2620,7 @@ static void LJ_FASTCALL recff_pcall(jit_State *J, RecordFFData *rd)
 static TValue *recff_xpcall_cp(lua_State *L, lua_CFunction dummy, void *ud)
 {
   jit_State *J = (jit_State *)ud;
-  lj_record_call(J, 1, J->maxslot - 2);
+  lj_record_call(J, 1, 0);
   UNUSED(L); UNUSED(dummy);
   return NULL;
 }
@@ -2629,8 +2638,7 @@ static void LJ_FASTCALL recff_xpcall(jit_State *J, RecordFFData *rd)
     copyTV(J->L, &rd->argv[0], &argv1);
     copyTV(J->L, &rd->argv[1], &argv0);
 #if LJ_FR2
-    /* Shift function arguments up. */
-    memmove(J->base + 2, J->base + 1, sizeof(TRef) * (J->maxslot-1));
+    J->base[2] = J->base[1];  /* FR2 frame slot. No forwarded arguments. */
 #endif
     /* Need to protect lj_record_call because it may throw. */
     errcode = lj_vm_cpcall(J->L, NULL, J, recff_xpcall_cp);
@@ -3184,6 +3192,51 @@ static TRef recff_string_start(jit_State *J, GCstr *s, int32_t *st, TRef tr,
   return tr;
 }
 
+/* Position arguments are ptrdiff_t. Values outside the string domain
+** all clamp to the same endpoint. Specialize the observed range before
+** choosing the trace path, including on a hot exit for a wide argument. */
+static TRef recff_string_pos(jit_State *J, RecordFFData *rd, int arg, int32_t *pos)
+{
+  TValue *v = &rd->argv[arg];
+  TRef tr = J->base[arg];
+  lua_Number n;
+  if (!lj_strscan_numberobjL(J->L, v)) lj_trace_err(J, LJ_TRERR_BADTYPE);
+  n = numberVnum(v);
+  if (tref_isinteger(tr)) {
+    *pos = numberVint(v);
+    return tr;
+  }
+  tr = lj_ir_tonum(J, tr);
+  if (n >= 2147483648.0 && n < 9223372036854775808.0) {
+    emitir(IRTG(IR_GE, IRT_NUM), tr, lj_ir_knum(J, 2147483648.0));
+    emitir(IRTG(IR_LT, IRT_NUM), tr, lj_ir_knum(J, 9223372036854775808.0));
+    *pos = INT32_MAX;
+    return lj_ir_kint(J, INT32_MAX);
+  }
+  if (n < -2147483648.0) {
+    emitir(IRTG(IR_LT, IRT_NUM), tr, lj_ir_knum(J, -2147483648.0));
+    *pos = INT32_MIN;
+    return lj_ir_kint(J, INT32_MIN);
+  }
+  if (!(n < 2147483648.0)) lj_trace_err(J, LJ_TRERR_BADTYPE);
+  *pos = (int32_t)n;
+  if ((lua_Number)*pos != n) {
+    emitir(IRTG(IR_GE, IRT_NUM), tr, lj_ir_knum(J, -2147483648.0));
+    emitir(IRTG(IR_LT, IRT_NUM), tr, lj_ir_knum(J, 2147483648.0));
+    return emitir(IRTI(IR_CONV), tr, IRCONV_INT_NUM|IRCONV_ANY);
+  }
+  return emitir(IRTGI(IR_CONV), tr, IRCONV_INT_NUM|IRCONV_CHECK);
+}
+
+/* char and rep narrow Lua's integer to C int *after* truncation. */
+static TRef recff_string_int(jit_State *J, TRef tr)
+{
+  if (tref_isinteger(tr)) return tr;
+  tr = lj_ir_tonum(J, tr);
+  tr = emitir(IRT(IR_CONV, IRT_I64), tr, (IRT_I64<<5)|IRT_NUM|IRCONV_ANY);
+  return emitir(IRTI(IR_CONV), tr, (IRT_INT<<5)|IRT_I64|IRCONV_NONE);
+}
+
 /* Handle string.byte (rd->data = 0) and string.sub (rd->data = 1). */
 static void LJ_FASTCALL recff_string_range(jit_State *J, RecordFFData *rd)
 {
@@ -3194,27 +3247,23 @@ static void LJ_FASTCALL recff_string_range(jit_State *J, RecordFFData *rd)
   GCstr *str = argv2str(J, &rd->argv[0]);
   int32_t start, end;
   if (rd->data) {  /* string.sub(str, start [,end]) */
-    start = argv2int(J, &rd->argv[1]);
-    trstart = lj_opt_narrow_toint(J, J->base[1]);
+    trstart = recff_string_pos(J, rd, 1, &start);
     trend = J->base[2];
     if (tref_isnil(trend)) {
       trend = lj_ir_kint(J, -1);
       end = -1;
     } else {
-      trend = lj_opt_narrow_toint(J, trend);
-      end = argv2int(J, &rd->argv[2]);
+      trend = recff_string_pos(J, rd, 2, &end);
     }
   } else {  /* string.byte(str, [,start [,end]]) */
     if (tref_isnil(J->base[1])) {
       start = 1;
       trstart = lj_ir_kint(J, 1);
     } else {
-      start = argv2int(J, &rd->argv[1]);
-      trstart = lj_opt_narrow_toint(J, J->base[1]);
+      trstart = recff_string_pos(J, rd, 1, &start);
     }
     if (J->base[1] && !tref_isnil(J->base[2])) {
-      trend = lj_opt_narrow_toint(J, J->base[2]);
-      end = argv2int(J, &rd->argv[2]);
+      trend = recff_string_pos(J, rd, 2, &end);
     } else {
       trend = trstart;
       end = start;
@@ -3280,7 +3329,7 @@ static void LJ_FASTCALL recff_string_char(jit_State *J, RecordFFData *rd)
   TRef k255 = lj_ir_kint(J, 255);
   BCReg i;
   for (i = 0; J->base[i] != 0; i++) {  /* Convert char values to strings. */
-    TRef tr = lj_opt_narrow_toint(J, J->base[i]);
+    TRef tr = recff_string_int(J, J->base[i]);
     emitir(IRTGI(IR_ULE), tr, k255);
     J->base[i] = emitir(IRT(IR_TOSTR, IRT_STR), tr, IRTOSTR_CHAR);
   }
@@ -3298,25 +3347,9 @@ static void LJ_FASTCALL recff_string_char(jit_State *J, RecordFFData *rd)
 static void LJ_FASTCALL recff_string_rep(jit_State *J, RecordFFData *rd)
 {
   TRef str = lj_ir_tostr(J, J->base[0]);
-  TRef rep = lj_opt_narrow_toint(J, J->base[1]);
-  TRef hdr, tr, str2 = 0;
-  if (!tref_isnil(J->base[2])) {
-    TRef sep = lj_ir_tostr(J, J->base[2]);
-    int32_t vrep = argv2int(J, &rd->argv[1]);
-    emitir(IRTGI(vrep > 1 ? IR_GT : IR_LE), rep, lj_ir_kint(J, 1));
-    if (vrep > 1) {
-      TRef hdr2 = recff_bufhdr(J);
-      TRef tr2 = emitir(IRTG(IR_BUFPUT, IRT_PGC), hdr2, sep);
-      tr2 = emitir(IRTG(IR_BUFPUT, IRT_PGC), tr2, str);
-      str2 = emitir(IRTG(IR_BUFSTR, IRT_STR), tr2, hdr2);
-    }
-  }
-  tr = hdr = recff_bufhdr(J);
-  if (str2) {
-    tr = emitir(IRTG(IR_BUFPUT, IRT_PGC), tr, str);
-    str = str2;
-    rep = emitir(IRTI(IR_ADD), rep, lj_ir_kint(J, -1));
-  }
+  TRef rep = recff_string_int(J, J->base[1]);
+  TRef hdr = recff_bufhdr(J), tr = hdr;
+  UNUSED(rd);
   tr = lj_ir_call(J, IRCALL_lj_buf_putstr_rep, tr, str, rep);
   J->base[0] = emitir(IRTG(IR_BUFSTR, IRT_STR), tr, hdr);
 }
@@ -3458,7 +3491,7 @@ static void recff_format(jit_State *J, RecordFFData *rd, TRef hdr, int sbufx)
   /* Specialize to the format string. */
   emitir(IRTG(IR_EQ, IRT_STR), trfmt, lj_ir_kstr(J, fmt));
   lj_strfmt_init(&fs, strdata(fmt), fmt->len);
-  while ((sf = lj_strfmt_parse(&fs)) != STRFMT_EOF) {  /* Parse format. */
+  while ((sf = lj_strfmt_parse(&fs, 1)) != STRFMT_EOF) {  /* Parse format. */
     TRef tra = sf == STRFMT_LIT ? 0 : J->base[++arg];
     TRef trsf = lj_ir_kint(J, (int32_t)sf);
     IRCallID id;
@@ -3486,7 +3519,7 @@ static void recff_format(jit_State *J, RecordFFData *rd, TRef hdr, int sbufx)
       } else {
 #if LJ_HASFFI
 	tra = emitir(IRT(IR_CONV, IRT_U64), tra,
-		     (IRT_INT|(IRT_U64<<5)|IRCONV_SEXT));
+		     (IRT_INT|(IRT_U64<<5)|((LJ_ABI_WIN && STRFMT_TYPE(sf) == STRFMT_UINT) ? 0 : IRCONV_SEXT)));
 	tr = lj_ir_call(J, IRCALL_lj_strfmt_putfxint, tr, trsf, tra);
 	lj_needsplit(J);
 #else
@@ -3511,7 +3544,8 @@ static void recff_format(jit_State *J, RecordFFData *rd, TRef hdr, int sbufx)
 	/* NYI: also buffers. */
 	return;
       }
-      if (sf == STRFMT_STR)  /* Shortcut for plain %s. */
+      if (sf == STRFMT_STR && tref_isk(tra) &&
+          !memchr(strdata(ir_kstr(IR(tref_ref(tra)))), 0, ir_kstr(IR(tref_ref(tra)))->len))
 	tr = emitir(IRTG(IR_BUFPUT, IRT_PGC), tr, tra);
       else if ((sf & STRFMT_T_QUOTED))
 	tr = lj_ir_call(J, IRCALL_lj_strfmt_putquoted, tr, tra);
@@ -3519,8 +3553,8 @@ static void recff_format(jit_State *J, RecordFFData *rd, TRef hdr, int sbufx)
 	tr = lj_ir_call(J, IRCALL_lj_strfmt_putfstr, tr, trsf, tra);
       break;
     case STRFMT_CHAR:
-      tra = lj_opt_narrow_toint(J, tra);
-      if (sf == STRFMT_CHAR)  /* Shortcut for plain %c. */
+      tra = recff_string_int(J, tra);
+      if (sf == STRFMT_CHAR && tref_isk(tra) && (uint8_t)IR(tref_ref(tra))->i)
 	tr = emitir(IRTG(IR_BUFPUT, IRT_PGC), tr,
 		    emitir(IRT(IR_TOSTR, IRT_STR), tra, IRTOSTR_CHAR));
       else

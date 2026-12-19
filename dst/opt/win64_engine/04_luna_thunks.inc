@@ -460,52 +460,24 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                   }
                   {
                     const SjMsvcTagSet *ts = (const SjMsvcTagSet *)(ent + 0x150);
-                    if (nargs == 1 && tvistab(&base[1])) {
-                      const GCtab *t = tabV(&base[1]);
-#if defined(STARVEJIT) && LJ_GC64
-                      if (tabref(t->metatable) == NULL && t->hmask == 0u && !sj_tab_is_shaped(t)) {
-#else
-                      if (tabref(t->metatable) == NULL && t->hmask == 0u) {
-#endif
-                        uint32_t asz = t->asize, ti;
-                        int ok_tbl = 1, res = is_all ? 1 : 0;
-                        for (ti = 1u; ti < asz; ti++) {
-                          cTValue *v = arrayslot(t, ti);
-                          if (tvisnil(v)) break;
-                          if (!tvisstr(v)) { ok_tbl = 0; break; }
-                          {
-                            const GCstr *s = strV(v);
-                            int hit = (ts->count > 0u &&
-                                       sj_srv_tagset_has_tag(ts->data, ts->count,
-                                           sj_srv_gcstr_klei_hash(s)));
-                            if (!is_all && hit) { res = 1; break; }
-                            if (is_all && !hit) { res = 0; break; }
-                          }
-                        }
-                        if (ok_tbl) {
-                          setboolV(base, res);
-                          L->top = base + 1;
-                          return 1;
-                        }
+                    /* Only EntityScript unpacks tag tables. Fall through to
+                       the native argument checks on the first non-string. */
+                    int k, ok_args = 1, res = is_all ? 1 : 0;
+                    for (k = 1; k <= nargs; k++) {
+                      if (!tvisstr(&base[k])) { ok_args = 0; break; }
+                      {
+                        const GCstr *s = strV(&base[k]);
+                        int hit = (ts->count > 0u &&
+                                   sj_srv_tagset_has_tag(ts->data, ts->count,
+                                       sj_srv_gcstr_klei_hash(s)));
+                        if (!is_all && hit) { res = 1; break; }
+                        if (is_all && !hit) { res = 0; break; }
                       }
-                    } else {
-                      int k, ok_args = 1, res = is_all ? 1 : 0;
-                      for (k = 1; k <= nargs; k++) {
-                        if (!tvisstr(&base[k])) { ok_args = 0; break; }
-                        {
-                          const GCstr *s = strV(&base[k]);
-                          int hit = (ts->count > 0u &&
-                                     sj_srv_tagset_has_tag(ts->data, ts->count,
-                                         sj_srv_gcstr_klei_hash(s)));
-                          if (!is_all && hit) { res = 1; break; }
-                          if (is_all && !hit) { res = 0; break; }
-                        }
-                      }
-                      if (ok_args) {
-                        setboolV(base, res);
-                        L->top = base + 1;
-                        return 1;
-                      }
+                    }
+                    if (ok_args) {
+                      setboolV(base, res);
+                      L->top = base + 1;
+                      return 1;
                     }
                   }
                 }

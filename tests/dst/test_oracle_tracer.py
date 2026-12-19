@@ -12,7 +12,7 @@ Tests:
      - Production lib/libstarvejit_dst.so has zero oracle symbols/strings
      - tools/oracle_run.py --platform win64 plan generation
      - tools/check_repo_invariants.py
-  3. Live tests on real Linux DST Dedicated Server Build 765779 (STARVEJIT_REPORTS=0):
+  3. Live tests on a supported Linux DST Dedicated Server build (STARVEJIT_REPORTS=0):
      - Invisibility contract under BOTH libdst_oracle.so and libstarvejit_dst_trace.so:
        debug.getinfo(pcall/loadstring/error).what == "C", debug.gethook() == nil,
        pcall(string.dump, pcall) == false, non-string error values unmutated.
@@ -34,21 +34,33 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 TOOLS = REPO / "tools"
 ORACLE_DIFF = TOOLS / "oracle_diff.py"
 ORACLE_RUN = TOOLS / "oracle_run.py"
-DST_LINUX_BIN = Path(
-    "/mnt/data/SteamLibrary/steamapps/common/"
-    "Don't Starve Together Dedicated Server/bin64/"
-    "dontstarve_dedicated_server_nullrenderer_x64"
-)
 
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 import oracle_diff  # noqa: E402
+from dst_build.schema import get_supported_build_ids  # noqa: E402
+from oracle_run import find_linux_dst_dir  # noqa: E402
+
+
+def _resolve_matching_linux_dst_bin() -> Path:
+    try:
+        bdir = find_linux_dst_dir(None)
+    except SystemExit:
+        return Path("/nonexistent/dontstarve_dedicated_server_nullrenderer_x64")
+    vtxt = bdir.parent / "version.txt"
+    if not vtxt.is_file() or vtxt.read_text(encoding="utf-8").strip() not in get_supported_build_ids(REPO):
+        return Path("/nonexistent/dontstarve_dedicated_server_nullrenderer_x64")
+    return bdir / "dontstarve_dedicated_server_nullrenderer_x64"
+
+
+DST_LINUX_BIN = _resolve_matching_linux_dst_bin()
 
 
 def fnv1a64(data: bytes) -> str:
@@ -60,6 +72,23 @@ def fnv1a64(data: bytes) -> str:
 
 
 class OracleDiffUnitTests(unittest.TestCase):
+    def test_installed_server_selection(self):
+        active, compat, *_ = get_supported_build_ids(REPO)
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"DST_LINUX_DIR":"", "DST_DIR":""}):
+            def install(version):
+                game = Path(td) / version
+                (game / "bin64").mkdir(parents=True)
+                (game / "version.txt").write_text(version + "\n")
+                (game / "bin64/dontstarve_dedicated_server_nullrenderer_x64").touch()
+                return game / "bin64"
+
+            old, previous, latest = map(install, ["999999", compat, active])
+            with patch("oracle_run.DEFAULT_LINUX_DST_CANDIDATES", (old, previous)):
+                self.assertEqual(find_linux_dst_dir(None), previous)
+            with patch("oracle_run.DEFAULT_LINUX_DST_CANDIDATES", (old, previous, latest)):
+                self.assertEqual(find_linux_dst_dir(None), latest)
+                self.assertEqual(find_linux_dst_dir(previous.parent), previous)
+
     def test_overlay_separation_and_exact_divergence(self) -> None:
         with tempfile.TemporaryDirectory(prefix="sj_odiff_unit_") as td:
             tdp = Path(td)
@@ -201,7 +230,7 @@ class OracleArtifactsAndInvariantsTests(unittest.TestCase):
             self.assertEqual(len(plan["steps"]), 3)
 
 
-@unittest.skipUnless(DST_LINUX_BIN.is_file(), "Real Linux DST Dedicated Server Build 765779 not installed")
+@unittest.skipUnless(DST_LINUX_BIN.is_file(), "No supported Linux DST dedicated server installed")
 class LiveLinuxDSTOracleTests(unittest.TestCase):
     def test_live_invisibility_match_chunks_forensics_and_overlay(self) -> None:
         lua_script = r"""

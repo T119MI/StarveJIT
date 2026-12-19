@@ -38,7 +38,7 @@ static LJ_AINLINE int lj_strscan_numberobj(TValue *o)
 }
 
 #ifdef STARVEJIT
-LJ_FUNC void sj_strscan_apply_msvcr90(const char *s, MSize len, TValue *o);
+LJ_FUNC int sj_strscan_apply_msvcr90(const char *s, MSize len, TValue *o);
 LJ_FUNC int LJ_FASTCALL lj_strscan_num_msvcr90(GCstr *str, TValue *o);
 
 static LJ_AINLINE int lj_strscan_numL(lua_State *L, GCstr *str, TValue *o)
@@ -46,7 +46,25 @@ static LJ_AINLINE int lj_strscan_numL(lua_State *L, GCstr *str, TValue *o)
   if (!lj_strscan_num(str, o))
     return 0;
   if (LJ_UNLIKELY(G(L)->sj_msvcr90_strtod))
-    sj_strscan_apply_msvcr90(strdata(str), str->len, o);
+    return sj_strscan_apply_msvcr90(strdata(str), str->len, o);
+  return 1;
+}
+
+static LJ_AINLINE int lj_strscan_numberL(lua_State *L, GCstr *str, TValue *o)
+{
+  if (!lj_strscan_number(str, o))
+    return 0;
+  if (LJ_UNLIKELY(G(L)->sj_msvcr90_strtod)) {
+    if (tvisint(o)) {
+      TValue tmp;
+      setnumV(&tmp, (lua_Number)intV(o));
+      if (!sj_strscan_apply_msvcr90(strdata(str), str->len, &tmp))
+        return 0;
+      if (tmp.n != (lua_Number)intV(o)) setnumV(o, tmp.n);
+    } else if (!sj_strscan_apply_msvcr90(strdata(str), str->len, o)) {
+      return 0;
+    }
+  }
   return 1;
 }
 
@@ -56,16 +74,17 @@ static LJ_AINLINE int lj_strscan_numberobjL(lua_State *L, TValue *o)
     return 1;
   if (tvisstr(o)) {
     GCstr *s = strV(o);
-    if (!lj_strscan_number(s, o))
+    TValue tmp;
+    if (!lj_strscan_numberL(L, s, &tmp))
       return 0;
-    if (LJ_UNLIKELY(G(L)->sj_msvcr90_strtod && tvisnum(o)))
-      sj_strscan_apply_msvcr90(strdata(s), s->len, o);
+    o->u64 = tmp.u64;
     return 1;
   }
   return 0;
 }
 #else
 #define lj_strscan_numL(L, str, o)	lj_strscan_num((str), (o))
+#define lj_strscan_numberL(L, str, o)	lj_strscan_number((str), (o))
 #define lj_strscan_numberobjL(L, o)	lj_strscan_numberobj((o))
 #endif
 

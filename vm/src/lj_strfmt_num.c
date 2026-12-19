@@ -248,8 +248,9 @@ static uint32_t nd_add_m10e(uint32_t* nd, uint32_t ndhi, uint8_t m, int32_t e)
   return ndhi;
 }
 
-/* Round to even with given precision. Extra digits are not zeroed. */
-static uint32_t nd_round(uint32_t* nd, uint32_t ndlo, uint32_t ndhi, int32_t e)
+/* Win64 DST (MSVCR90) rounds decimal ties away from zero; other targets
+** round ties to even. Extra digits are not zeroed. */
+static uint32_t nd_round(uint32_t* nd, uint32_t ndlo, uint32_t ndhi, int32_t e, SFormat sf)
 {
   uint32_t i;
   int32_t d;
@@ -265,7 +266,7 @@ static uint32_t nd_round(uint32_t* nd, uint32_t ndlo, uint32_t ndhi, int32_t e)
   lj_strfmt_wuint9(buf, nd[i]);
   if (buf[d] < '5') {
     return ndhi;  /* Don't round up. */
-  } else if (buf[d] == '5') {  /* Must check for round to even. */
+  } else if (buf[d] == '5' && !(sf & STRFMT_F_MSVCR90)) {  /* Must check for round to even. */
     if (d ? (buf[d-1] & 1) : (nd[(i + 1) & 0x3f] & 1))
       goto round_up;  /* Round up '[13579]5.*' */
     while (++d < 9) {  /* Check remaining digits in buffer. */
@@ -473,7 +474,7 @@ static char *lj_strfmt_wfnum(SBuf *sb, SFormat sf, lua_Number n, char *p)
       }
       if ((int32_t)(prec - nde) < (0x3f & -(int32_t)ndlo) * 9) {
 	/* Precision is sufficiently low as to maybe require rounding. */
-	ndhi = nd_round(nd, ndlo, ndhi, nde - prec - 1);
+	ndhi = nd_round(nd, ndlo, ndhi, nde - prec - 1, sf);
 	nde += (hilen != ndigits_dec(nd[ndhi]));
       }
       nde += ndebias;
@@ -507,49 +508,53 @@ static char *lj_strfmt_wfnum(SBuf *sb, SFormat sf, lua_Number n, char *p)
 	eprefix = '-';
 	nde = -nde;
       }
-      len = 3 + prec + (prefix != 0) + ndigits_dec((uint32_t)nde) + (nde < 10)
-	      + ((prec | (sf & STRFMT_F_ALT)) != 0);
-      if (!p) p = lj_buf_more(sb, (width > len ? width : len) + 5);
-      if (!(sf & (STRFMT_F_LEFT | STRFMT_F_ZERO))) {
-	while (width-- > len) *p++ = ' ';
-      }
-      if (prefix) *p++ = prefix;
-      if ((sf & (STRFMT_F_LEFT | STRFMT_F_ZERO)) == STRFMT_F_ZERO) {
-	while (width-- > len) *p++ = '0';
-      }
-      q = lj_strfmt_wint(p + 1, nd[ndhi]);
-      p[0] = p[1]; /* Put leading digit in the correct place. */
-      if ((prec | (sf & STRFMT_F_ALT))) {
-	/* Emit fractional part. */
-	p[1] = '.'; p += 2;
-	prec -= (MSize)(q - p); p = q; /* Account for digits already emitted. */
-	/* Then emit chunks of 9 digits (this may emit 8 digits too many). */
-	for (i = ndhi; (int32_t)prec > 0 && i != ndlo; prec -= 9) {
-	  i = (i - 1) & 0x3f;
-	  p = lj_strfmt_wuint9(p, nd[i]);
+      {
+	int exp3 = ((sf & STRFMT_F_MSVCR90) != 0 && nde < 100);
+	len = 3 + prec + (prefix != 0) + ndigits_dec((uint32_t)nde) + (nde < 10)
+		+ exp3 + ((prec | (sf & STRFMT_F_ALT)) != 0);
+	if (!p) p = lj_buf_more(sb, (width > len ? width : len) + 5);
+	if (!(sf & (STRFMT_F_LEFT | STRFMT_F_ZERO))) {
+	  while (width-- > len) *p++ = ' ';
 	}
-	if ((sf & STRFMT_T_FP_F) && !(sf & STRFMT_F_ALT)) {
-	  /* %g (and not %#g) - strip trailing zeroes. */
-	  p += (int32_t)prec & ((int32_t)prec >> 31);
-	  while (p[-1] == '0') p--;
-	  if (p[-1] == '.') p--;
+	if (prefix) *p++ = prefix;
+	if ((sf & (STRFMT_F_LEFT | STRFMT_F_ZERO)) == STRFMT_F_ZERO) {
+	  while (width-- > len) *p++ = '0';
+	}
+	q = lj_strfmt_wint(p + 1, nd[ndhi]);
+	p[0] = p[1]; /* Put leading digit in the correct place. */
+	if ((prec | (sf & STRFMT_F_ALT))) {
+	  /* Emit fractional part. */
+	  p[1] = '.'; p += 2;
+	  prec -= (MSize)(q - p); p = q; /* Account for digits already emitted. */
+	  /* Then emit chunks of 9 digits (this may emit 8 digits too many). */
+	  for (i = ndhi; (int32_t)prec > 0 && i != ndlo; prec -= 9) {
+	    i = (i - 1) & 0x3f;
+	    p = lj_strfmt_wuint9(p, nd[i]);
+	  }
+	  if ((sf & STRFMT_T_FP_F) && !(sf & STRFMT_F_ALT)) {
+	    /* %g (and not %#g) - strip trailing zeroes. */
+	    p += (int32_t)prec & ((int32_t)prec >> 31);
+	    while (p[-1] == '0') p--;
+	    if (p[-1] == '.') p--;
+	  } else {
+	    /* %e (or %#g) - emit trailing zeroes. */
+	    while ((int32_t)prec > 0) { *p++ = '0'; prec--; }
+	    p += (int32_t)prec;
+	  }
 	} else {
-	  /* %e (or %#g) - emit trailing zeroes. */
-	  while ((int32_t)prec > 0) { *p++ = '0'; prec--; }
-	  p += (int32_t)prec;
+	  p++;
 	}
-      } else {
-	p++;
+	*p++ = (sf & STRFMT_F_UPPER) ? 'E' : 'e';
+	*p++ = eprefix; /* + or - */
+	if (exp3) *p++ = '0';
+	if (nde < 10) *p++ = '0'; /* Always at least two digits of exponent. */
+	p = lj_strfmt_wint(p, nde);
       }
-      *p++ = (sf & STRFMT_F_UPPER) ? 'E' : 'e';
-      *p++ = eprefix; /* + or - */
-      if (nde < 10) *p++ = '0'; /* Always at least two digits of exponent. */
-      p = lj_strfmt_wint(p, nde);
     } else {
       /* %f (or, shortly, %g in %f style) */
       if (prec < (MSize)(0x3f & -(int32_t)ndlo) * 9) {
 	/* Precision is sufficiently low as to maybe require rounding. */
-	ndhi = nd_round(nd, ndlo, ndhi, 0 - prec - 1);
+	ndhi = nd_round(nd, ndlo, ndhi, 0 - prec - 1, sf);
       }
       g_format_like_f:
       if ((sf & STRFMT_T_FP_E) && !(sf & STRFMT_F_ALT) && prec && width) {
@@ -618,6 +623,10 @@ static char *lj_strfmt_wfnum(SBuf *sb, SFormat sf, lua_Number n, char *p)
 /* Add formatted floating-point number to buffer. */
 SBuf *lj_strfmt_putfnum(SBuf *sb, SFormat sf, lua_Number n)
 {
+#ifdef STARVEJIT
+  if (sbufL(sb) && LJ_UNLIKELY(G(sbufL(sb))->sj_msvcr90_strtod))
+    sf |= STRFMT_F_MSVCR90;
+#endif
   sb->w = lj_strfmt_wfnum(sb, sf, n, NULL);
   return sb;
 }
@@ -628,7 +637,13 @@ SBuf *lj_strfmt_putfnum(SBuf *sb, SFormat sf, lua_Number n)
 GCstr * LJ_FASTCALL lj_strfmt_num(lua_State *L, cTValue *o)
 {
   char buf[STRFMT_MAXBUF_NUM];
-  MSize len = (MSize)(lj_strfmt_wfnum(NULL, STRFMT_G14, o->n, buf) - buf);
+  SFormat sf = STRFMT_G14;
+  MSize len;
+#ifdef STARVEJIT
+  if (LJ_UNLIKELY(G(L)->sj_msvcr90_strtod))
+    sf |= STRFMT_F_MSVCR90;
+#endif
+  len = (MSize)(lj_strfmt_wfnum(NULL, sf, o->n, buf) - buf);
   return lj_str_new(L, buf, len);
 }
 

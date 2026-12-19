@@ -13,7 +13,18 @@ local function freeze() mark("stress.freeze") end
 local function unfreeze() mark("stress.unfreeze") end
 local previous = p.close
 local watch = {}
-world:ListenForEvent("entity_spawned", spawned)
+local orig_pooled_fx = rawget(_G, "TrySpawnServerPooledFx")
+if type(orig_pooled_fx) == "function" then
+    rawset(_G, "TrySpawnServerPooledFx", function(prefab, ...)
+        local inst = orig_pooled_fx(prefab, ...)
+        if prefab == "splash_snow_fx" and inst ~= nil then
+            mark("stress.impact")
+        end
+        return inst
+    end)
+else
+    world:ListenForEvent("entity_spawned", spawned)
+end
 function p.watch_freeze()
     for _,e in ipairs(_sj_s1060) do
         if e.components.freezable then
@@ -25,7 +36,11 @@ function p.watch_freeze()
     return #watch
 end
 function p.close()
-    world:RemoveEventCallback("entity_spawned", spawned)
+    if type(orig_pooled_fx) == "function" then
+        rawset(_G, "TrySpawnServerPooledFx", orig_pooled_fx)
+    else
+        world:RemoveEventCallback("entity_spawned", spawned)
+    end
     for _,e in ipairs(watch) do
         if e:IsValid() then
             e:RemoveEventCallback("freeze", freeze)

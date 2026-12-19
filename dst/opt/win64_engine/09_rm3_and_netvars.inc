@@ -25,7 +25,7 @@ SJ_SRV_API int sj_srv_rm3_comp_is_clean(const uint8_t *comp, uintptr_t exe_base)
     if (v_rva == rm3->vtbl_comp_animstate)
       return (*(const uint32_t *)(comp + 0xa0) == 0u) ? 1 : 0;
     if (v_rva == rm3->vtbl_comp_physics)
-      return (*(const uint16_t *)(comp + 0xb4) == 0u) ? 1 : 0;
+      return (*(const uint16_t *)(comp + SJ_PHYS_WIN_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
     if (v_rva == rm3->vtbl_comp_light)
       return (comp[0x38] == 0u) ? 1 : 0;
     if (v_rva == rm3->vtbl_comp_minimap)
@@ -109,11 +109,11 @@ SJ_SRV_API int sj_srv_rm3_comp_postser_inline(uint8_t *comp, uintptr_t exe_base)
       return 1;
     }
     if (v_rva == rm3->vtbl_comp_physics) {
-      uint16_t d = *(const uint16_t *)(comp + 0xb4);
+      uint16_t d = *(const uint16_t *)(comp + SJ_PHYS_WIN_OFF_DIRTY_REP_FLAGS);
       if (d != 0u) {
-        uint16_t s = *(const uint16_t *)(comp + 0xb2);
-        *(uint16_t *)(comp + 0xb2) = (uint16_t)(((d & 0xfbfcu) | s) ^ (d & 0x0403u));
-        *(uint16_t *)(comp + 0xb4) = 0u;
+        uint16_t s = *(const uint16_t *)(comp + SJ_PHYS_WIN_OFF_PRIOR_REP_FLAGS);
+        *(uint16_t *)(comp + SJ_PHYS_WIN_OFF_PRIOR_REP_FLAGS) = (uint16_t)(((d & 0xfbfcu) | s) ^ (d & 0x0403u));
+        *(uint16_t *)(comp + SJ_PHYS_WIN_OFF_DIRTY_REP_FLAGS) = 0u;
       }
       return 1;
     }
@@ -1063,8 +1063,8 @@ static int sj_srv_install_opt14_rm3(int want_v3, int want_full,
     g_srv_rvas->rm3.ssic_bsw_3, g_srv_rvas->rm3.ssic_bsw_4
   };
   uint8_t sig_bsw[4][5];
-  uintptr_t nc_getnetid_rva = g_srv_rvas->is_client ? 0x2d1c80UL : 0x27c5e0UL;
-  uintptr_t nc_queryser_rva = g_srv_rvas->is_client ? 0x0a85f0UL : 0x09d040UL;
+  uintptr_t nc_getnetid_rva = g_srv_rvas->rm3.nc_getnetid;
+  uintptr_t nc_queryser_rva = g_srv_rvas->rm3.nc_queryser;
   uintptr_t orig = 0;
   int ok_c = 0, ok_s = 0, ok_p = 0, ok_t = 0, ok_b = 0;
   int bi;
@@ -1328,14 +1328,22 @@ static int sj_srv_nv_set_dispatch(void *nv_ptr, lua_State *L, int is_local)
         sj_srv_nv_mark_dirty(nv);
       return 0;
     }
-    if ((v_rva == g_srv_rvas->luna[SJ_WIN64_LUNA_NV_SHORTINT].vtbl_rva || v_rva == g_srv_rvas->luna[SJ_WIN64_LUNA_NV_USHORTINT].vtbl_rva) &&
-        tvisnum(tv)) {
+    if (v_rva == g_srv_rvas->luna[SJ_WIN64_LUNA_NV_SHORTINT].vtbl_rva && tvisnum(tv)) {
+      if (sj_srv_nv_apply_u16(nv, (uint16_t)(int16_t)(int32_t)numV(tv), is_local))
+        sj_srv_nv_mark_dirty(nv);
+      return 0;
+    }
+    if (v_rva == g_srv_rvas->luna[SJ_WIN64_LUNA_NV_USHORTINT].vtbl_rva && tvisnum(tv)) {
       if (sj_srv_nv_apply_u16(nv, (uint16_t)(int64_t)numV(tv), is_local))
         sj_srv_nv_mark_dirty(nv);
       return 0;
     }
-    if ((v_rva == g_srv_rvas->luna[SJ_WIN64_LUNA_NV_INT].vtbl_rva || v_rva == g_srv_rvas->luna[SJ_WIN64_LUNA_NV_UINT].vtbl_rva) &&
-        tvisnum(tv)) {
+    if (v_rva == g_srv_rvas->luna[SJ_WIN64_LUNA_NV_INT].vtbl_rva && tvisnum(tv)) {
+      if (sj_srv_nv_apply_u32(nv, (uint32_t)(int32_t)numV(tv), is_local))
+        sj_srv_nv_mark_dirty(nv);
+      return 0;
+    }
+    if (v_rva == g_srv_rvas->luna[SJ_WIN64_LUNA_NV_UINT].vtbl_rva && tvisnum(tv)) {
       if (sj_srv_nv_apply_u32(nv, (uint32_t)(int64_t)numV(tv), is_local))
         sj_srv_nv_mark_dirty(nv);
       return 0;

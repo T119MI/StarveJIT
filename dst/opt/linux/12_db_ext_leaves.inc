@@ -46,9 +46,9 @@ static int32_t sj_dir_phys_set_active(void *proxy, int32_t en)
   uint8_t b = en ? 1u : 0u;
   int has_body, in_world, want_after, act;
   if (!comp) return -1;
-  if (comp[0xa4] == b)
+  if (comp[SJ_PHYS_LIN_OFF_ACTIVE] == b)
     return 0; /* Exact match to 0x12abb4: unchanged active flag is a no-op! */
-  has_body = (*(void *const *)(comp + 0x78) != NULL);
+  has_body = (*(void *const *)(comp + SJ_PHYS_LIN_OFF_BODY) != NULL);
   if (!has_body) {
     ((phys_setb_fn)(g_opt_pie + DST_OFF_DB_PHYSICS_SETACTIVE_FN))(comp, b);
     return 0;
@@ -56,12 +56,12 @@ static int32_t sj_dir_phys_set_active(void *proxy, int32_t en)
   if (!g_phys_update_active_hooked)
     return -1;
   in_world = sj_phys_is_in_world_now(comp);
-  /* Predict want_after without mutating comp[0xa4] first. */
+  /* Predict want_after without mutating comp[active] first. */
   {
-    uint8_t saved = comp[0xa4];
-    comp[0xa4] = b;
+    uint8_t saved = comp[SJ_PHYS_LIN_OFF_ACTIVE];
+    comp[SJ_PHYS_LIN_OFF_ACTIVE] = b;
     want_after = sj_phys_should_be_active(comp);
-    comp[0xa4] = saved;
+    comp[SJ_PHYS_LIN_OFF_ACTIVE] = saved;
   }
   act = sj_phys_direct_action_decide(1, in_world, want_after, 1,
                                      (want_after && !in_world)
@@ -82,7 +82,7 @@ static int32_t sj_dir_phys_set_dont_rem_sleep(void *proxy, int32_t en)
   uint8_t b = en ? 1u : 0u;
   int has_body, in_world, want_after, act;
   if (!comp) return -1;
-  has_body = (*(void *const *)(comp + 0x78) != NULL);
+  has_body = (*(void *const *)(comp + SJ_PHYS_LIN_OFF_BODY) != NULL);
   if (!has_body) {
     ((phys_setb_fn)(g_opt_pie + DST_OFF_DB_PHYSICS_SETDONTREM_FN))(comp, b);
     return 0;
@@ -91,10 +91,10 @@ static int32_t sj_dir_phys_set_dont_rem_sleep(void *proxy, int32_t en)
     return -1;
   in_world = sj_phys_is_in_world_now(comp);
   {
-    uint8_t saved = comp[0xa5];
-    comp[0xa5] = b;
+    uint8_t saved = comp[SJ_PHYS_LIN_OFF_KEEP_ON_SLEEP];
+    comp[SJ_PHYS_LIN_OFF_KEEP_ON_SLEEP] = b;
     want_after = sj_phys_should_be_active(comp);
-    comp[0xa5] = saved;
+    comp[SJ_PHYS_LIN_OFF_KEEP_ON_SLEEP] = saved;
   }
   act = sj_phys_direct_action_decide(1, in_world, want_after, 1,
                                      (want_after && !in_world)
@@ -120,11 +120,14 @@ static int32_t sj_dir_phys_set_shape_guarded(void *proxy, int shape_type,
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   const uint8_t *old_body;
   int notify_lua, want_after, act;
-  if (!comp || !g_phys_update_active_hooked)
+  if (!comp || !g_phys_update_active_hooked ||
+      !sj_phys_lin_related_empty(comp) ||
+      !(fabs(radius) <= FLT_MAX && fabs(height) <= FLT_MAX))
     return -1;
-  old_body = *(const uint8_t *const *)(comp + 0x78);
-  /* Exact match to 0x12a27f..0x12a29d: r13b = (old_body == NULL || old_body->bpHandle != NULL). */
-  notify_lua = (!old_body || *(void *const *)(old_body + 0xc0) != NULL) ? 1 : 0;
+  old_body = *(const uint8_t *const *)(comp + SJ_PHYS_LIN_OFF_BODY);
+  /* SetShape also wakes a replacement of a logically registered body.
+     Deopt before changing shape if this could call back into Lua. */
+  notify_lua = !old_body || sj_phys_is_in_world_now(comp);
   want_after = sj_phys_should_be_active(comp);
   /* After creating the new btRigidBody, its bpHandle is NULL (in_world == 0). */
   act = sj_phys_direct_action_decide(1, 0, want_after, notify_lua,
@@ -535,7 +538,7 @@ static int32_t sj_dir_anim_get_sort_order(void *proxy, double *out)
   vtbl = *(void *const *const *)inst;
   if (!vtbl || vtbl[0x10 / sizeof(void *)] != (void *)(g_opt_pie + DST_OFF_DB_ANIM_GETSORTORDER_DEF))
     return -1;
-  out[0] = (double)(*(const int8_t *)(inst + 0x17a));
+  out[0] = (double)(*(const int8_t *)(inst + SJ_ANIM_LIN_OFF_SORT_ORDER));
   return 1;
 }
 
@@ -1188,7 +1191,6 @@ static int32_t sj_dir_ent_has_all_tags_r26(void *proxy, const char *s1,
   uint8_t *ent;
   uint32_t n;
   const uint32_t *base;
-  if (!s2 && s3) return -1; /* sparse nil arg -> safe fallback to Opt 64B */
   SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
   if (!ent) return 0;
   n = *(const uint32_t *)(ent + 0x160);
@@ -1248,12 +1250,12 @@ static const SjDirectSpec g_dst_direct_specs_r26[] = {
   { "Entity", "HasAnyTag", DST_OFF_DB_ENTITY_THUNK, DST_OFF_DB_ENTITY_CN,
     DST_OFF_DB_ENT_HASANYTAG, DST_OFF_ENT_HAS_ANY_TAG, 1,
     (void *)sj_dir_ent_has_any_tag_r26, 4, 4,
-    { SJ_DARG_SELF_THIS, SJ_DARG_STR_PTR, SJ_DARG_OPT_STR_PTR, SJ_DARG_OPT_STR_PTR },
+    { SJ_DARG_SELF_THIS, SJ_DARG_STR_PTR, SJ_DARG_TRAILING_STR, SJ_DARG_TRAILING_STR },
     SJ_DRET_BOOL, SJ_DCALL_PURE_READ, NULL },
   { "Entity", "HasAllTags", DST_OFF_DB_ENTITY_THUNK, DST_OFF_DB_ENTITY_CN,
     DST_OFF_DB_ENT_HASALLTAGS, DST_OFF_ENT_HAS_ALL_TAGS, 1,
     (void *)sj_dir_ent_has_all_tags_r26, 4, 4,
-    { SJ_DARG_SELF_THIS, SJ_DARG_STR_PTR, SJ_DARG_OPT_STR_PTR, SJ_DARG_OPT_STR_PTR },
+    { SJ_DARG_SELF_THIS, SJ_DARG_STR_PTR, SJ_DARG_TRAILING_STR, SJ_DARG_TRAILING_STR },
     SJ_DRET_BOOL, SJ_DCALL_PURE_READ, NULL },
   { "GroundCreep", "OnCreep", DST_OFF_DB_GCREEP_THUNK, DST_OFF_DB_GCREEP_CN,
     DST_OFF_DB_GCREEP_ONCREEP, DST_OFF_DB_GCREEP_ONCREEP_M, 1,

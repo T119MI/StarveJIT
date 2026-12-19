@@ -103,18 +103,31 @@ static void lex_number(LexState *ls, TValue *tv)
   StrScanFmt fmt;
   LexChar c, xp = 'e';
   lj_assertLS(lj_char_isdigit(ls->c), "bad usage");
-  if ((c = ls->c) == '0') {
-    lex_save(ls, c);
-    do { c = lex_next(ls); } while (c == '_');
-    if ((c | 0x20) == 'x') xp = 'p';
-  }
-  while (lj_char_isident(ls->c) || ls->c == '.' ||
-	 ((ls->c == '-' || ls->c == '+') && (c | 0x20) == xp)) {
-    if (LJ_LIKELY(ls->c != '_')) {
-      c = ls->c;
-      lex_save(ls, ls->c);
+  if (lj_lex_51(ls)) {
+    /* Lua 5.1 consumes a decimal span followed by an alphanumeric suffix.
+    ** This accepts 0x1p0 on Linux but not 0x1.fp2, 0x1p-2 or 1_000. */
+    while (lj_char_isdigit(ls->c) || ls->c == '.') lex_savenext(ls);
+    /* llex.c's strchr-based check_next also matches a NUL byte. */
+    if ((ls->c | 32) == 'e' || ls->c == 0) {
+      lex_savenext(ls);
+      if (ls->c == '-' || ls->c == '+' || ls->c == 0) lex_savenext(ls);
     }
-    lex_next(ls);
+    if ((ls->c | 32) == 'x') xp = 'p';
+    while (ls->c < 128 && lj_char_isident(ls->c)) lex_savenext(ls);
+  } else {
+    if ((c = ls->c) == '0') {
+      lex_save(ls, c);
+      do { c = lex_next(ls); } while (c == '_');
+      if ((c | 0x20) == 'x') xp = 'p';
+    }
+    while (lj_char_isident(ls->c) || ls->c == '.' ||
+           ((ls->c == '-' || ls->c == '+') && (c | 0x20) == xp)) {
+      if (LJ_LIKELY(ls->c != '_')) {
+        c = ls->c;
+        lex_save(ls, ls->c);
+      }
+      lex_next(ls);
+    }
   }
   lex_save(ls, '\0');
   fmt = lj_strscan_scan((const uint8_t *)ls->sb.b, sbuflen(&ls->sb)-1, tv,
@@ -124,18 +137,24 @@ static void lex_number(LexState *ls, TValue *tv)
 #else
 	  (LJ_HASFFI ? (STRSCAN_OPT_LL|STRSCAN_OPT_IMAG) : 0));
 #endif
+#ifdef STARVEJIT
+  if ((fmt == STRSCAN_NUM || fmt == STRSCAN_INT) &&
+      LJ_UNLIKELY(G(ls->L)->sj_msvcr90_strtod)) {
+    TValue tmp;
+    if (fmt == STRSCAN_INT) setnumV(&tmp, (lua_Number)tv->i);
+    if (!sj_strscan_apply_msvcr90(ls->sb.b, sbuflen(&ls->sb) - 1,
+                                  fmt == STRSCAN_INT ? &tmp : tv)) {
+      fmt = STRSCAN_ERROR;
+    } else if (fmt == STRSCAN_INT && tmp.n != (lua_Number)tv->i) {
+      *tv = tmp;
+      fmt = STRSCAN_NUM;
+    }
+  }
+#endif
   if (LJ_DUALNUM && fmt == STRSCAN_INT) {
     setitype(tv, LJ_TISNUM);
   } else if (fmt == STRSCAN_NUM) {
     /* Already in correct format. */
-#ifdef STARVEJIT
-    /* Match Klei Win64 DST's MSVCR90.dll strtod() rounding on decimal float
-    ** literals (STARVEJIT-62: e.g. 1.3663645140947707e16, 7e22, 3e-324).
-    ** Pure-C, zero-dependency, parse-time only; gated on global_State flag.
-    */
-    if (LJ_UNLIKELY(G(ls->L)->sj_msvcr90_strtod && xp == 'e'))
-      sj_strscan_apply_msvcr90(ls->sb.b, sbuflen(&ls->sb) - 1, tv);
-#endif
 #if LJ_HASFFI
   } else if (fmt != STRSCAN_ERROR) {
     lua_State *L = ls->L;
@@ -229,6 +248,7 @@ static void lex_string(LexState *ls, TValue *tv, LexChar delim)
       case 't': c = '\t'; break;
       case 'v': c = '\v'; break;
       case 'x':  /* Hexadecimal escape '\xXX'. */
+	if (lj_lex_51(ls)) break;
 	c = (lex_next(ls) & 15u) << 4;
 	if (!lj_char_isdigit(ls->c)) {
 	  if (!lj_char_isxdigit(ls->c)) goto err_xesc;
@@ -241,6 +261,7 @@ static void lex_string(LexState *ls, TValue *tv, LexChar delim)
 	}
 	break;
       case 'u':  /* Unicode escape '\u{XX...}'. */
+	if (lj_lex_51(ls)) break;
 	if (lex_next(ls) != '{') goto err_xesc;
 	lex_next(ls);
 	c = 0;
@@ -268,6 +289,7 @@ static void lex_string(LexState *ls, TValue *tv, LexChar delim)
 	c = 0x80 | (c & 0x3f);
 	break;
       case 'z':  /* Skip whitespace. */
+	if (lj_lex_51(ls)) break;
 	lex_next(ls);
 	while (lj_char_isspace(ls->c))
 	  if (lex_iseol(ls)) lex_newline(ls); else lex_next(ls);
@@ -371,7 +393,7 @@ static LexToken lex_scan(LexState *ls, TValue *tv)
 {
   lj_buf_reset(&ls->sb);
   for (;;) {
-    if (lj_char_isident(ls->c)) {
+    if (lj_char_isident(ls->c) && (ls->c < 128 || !lj_lex_51(ls))) {
       GCstr *s;
       if (lj_char_isdigit(ls->c)) {  /* Numeric literal. */
 	lex_number(ls, tv);
@@ -380,18 +402,22 @@ static LexToken lex_scan(LexState *ls, TValue *tv)
       /* Identifier or reserved word. */
       do {
 	lex_savenext(ls);
-      } while (lj_char_isident(ls->c));
+      } while (lj_char_isident(ls->c) && (ls->c < 128 || !lj_lex_51(ls)));
       s = lj_parse_keepstr(ls, ls->sb.b, sbuflen(&ls->sb));
       setstrV(ls->L, tv, s);
-      if (s->reserved > 0)  /* Reserved word? */
-	return TK_OFS + s->reserved;
+      if (s->reserved > 0) {
+        LexToken tok = TK_OFS + s->reserved;
+        if (lj_lex_51(ls) && (tok == TK_goto || tok == TK_const || tok == TK_continue))
+          return TK_name;
+        return tok;
+      }
       return TK_name;
     }
     switch (ls->c) {
     case '\n':
     case '\r':
       lex_newline(ls);
-      while (ls->c == '#') {
+      while (ls->c == '#' && !lj_lex_51(ls)) {
 	if (!lex_linedir(ls))
 	  return '#';
       }
@@ -405,7 +431,7 @@ static LexToken lex_scan(LexState *ls, TValue *tv)
     case '-':
       lex_next(ls);
       if (ls->c != '-') {
-	if (ls->c != '>') return '-'; else { lex_next(ls); return TK_arrow; }
+	if (ls->c != '>' || lj_lex_51(ls)) return '-'; else { lex_next(ls); return TK_arrow; }
       }
       lex_next(ls);
       if (ls->c == '[') {  /* Long comment "--[=*[...]=*]". */
@@ -439,16 +465,17 @@ static LexToken lex_scan(LexState *ls, TValue *tv)
     case '<':
       lex_next(ls);
       if (ls->c == '=') { lex_next(ls); return TK_le; }
-      if (ls->c == '<') { lex_next(ls); return TK_shl; }
+      if (ls->c == '<' && !lj_lex_51(ls)) { lex_next(ls); return TK_shl; }
       return '<';
     case '>':
       lex_next(ls);
       if (ls->c == '=') { lex_next(ls); return TK_ge; }
-      if (ls->c == '>') { lex_next(ls); return TK_shr; }
+      if (ls->c == '>' && !lj_lex_51(ls)) { lex_next(ls); return TK_shr; }
       return '>';
     case '~':
       lex_next(ls);
       if (ls->c == '=') { lex_next(ls); return TK_ne; }
+      if (lj_lex_51(ls)) lj_lex_error(ls, '~', LJ_ERR_XSYMBOL);
       if (ls->c == '>') {
 	lex_next(ls);
 	if (ls->c != '>') lj_lex_error(ls, '~', LJ_ERR_XSYMBOL);
@@ -457,20 +484,24 @@ static LexToken lex_scan(LexState *ls, TValue *tv)
       }
       return '~';
     case '!':
+      if (lj_lex_51(ls)) lj_lex_error(ls, ls->c, LJ_ERR_XSYMBOL);
       lex_next(ls);
       if (ls->c != '=') return '!'; else { lex_next(ls); return TK_ne_; }
     case ':':
       lex_next(ls);
-      if (ls->c != ':') return ':'; else { lex_next(ls); return TK_label; }
+      if (ls->c != ':' || lj_lex_51(ls)) return ':'; else { lex_next(ls); return TK_label; }
     case '?':
+      if (lj_lex_51(ls)) lj_lex_error(ls, ls->c, LJ_ERR_XSYMBOL);
       lex_next(ls);
       if (ls->c == '.') { lex_next(ls); return TK_nav; }
       if (ls->c == '?') { lex_next(ls); return TK_coal; }
       return '?';
     case '&':
+      if (lj_lex_51(ls)) lj_lex_error(ls, ls->c, LJ_ERR_XSYMBOL);
       lex_next(ls);
       if (ls->c != '&') return '&'; else { lex_next(ls); return TK_and_; }
     case '|':
+      if (lj_lex_51(ls)) lj_lex_error(ls, ls->c, LJ_ERR_XSYMBOL);
       lex_next(ls);
       if (ls->c != '|') return '|'; else { lex_next(ls); return TK_or_; }
     case '"':
@@ -531,14 +562,19 @@ int lj_lex_setup(lua_State *L, LexState *ls)
   ls->sj_wide_jmps = NULL;
 #endif
   lex_next(ls);  /* Read-ahead first char. */
-  if (ls->c == 0xef && ls->p + 2 <= ls->pe && (uint8_t)ls->p[0] == 0xbb &&
+  if (!lj_lex_51(ls) && ls->c == 0xef && ls->pe - ls->p >= 2 && (uint8_t)ls->p[0] == 0xbb &&
       (uint8_t)ls->p[1] == 0xbf) {  /* Skip UTF-8 BOM (if buffered). */
     ls->p += 2;
     lex_next(ls);
     header = 1;
   }
+#ifdef STARVEJIT
+  if (ls->c == '#' && (ls->sj_file || !lj_lex_51(ls))) {
+    if (lj_lex_51(ls) || (ls->p < ls->pe && ls->p[0] == '!')) {
+#else
   if (ls->c == '#') {
     if (ls->p < ls->pe && ls->p[0] == '!') {
+#endif
       /* Skip POSIX #! header line (if buffered). */
       do {
 	lex_next(ls);

@@ -89,7 +89,8 @@ SJ_OPT_API int sj_preflush_buf_record_r31(SjPreflushDirtyBufR31 *buf,
     }
     if (s->ent == ent) {
       slot = s;
-      already = 1;
+      already = s->head != -2;
+      if (!already) s->head = -1;
       break;
     }
   }
@@ -119,22 +120,37 @@ SJ_OPT_API int sj_preflush_buf_record_r31(SjPreflushDirtyBufR31 *buf,
   return 1;
 }
 
-SJ_OPT_API int32_t sj_preflush_buf_find_head_r31(const SjPreflushDirtyBufR31 *buf,
-                                                 const uint8_t *ent)
+static inline int32_t sj_preflush_buf_slot_r31(const SjPreflushDirtyBufR31 *buf,
+                                                const uint8_t *ent)
 {
   uint32_t gen, pos, probe;
   if (!buf || !ent || buf->gen == 0u || buf->overflowed || buf->ent_cnt == 0u)
-    return -2;
+    return -1;
   gen = buf->gen;
   pos = sj_preflush_ptr_hash_r31(ent);
   for (probe = 0u; probe < SJ_PREFLUSH_HT_SIZE_R31; probe++) {
     const SjPreflushEntSlotR31 *s = &buf->ht[(pos + probe) & SJ_PREFLUSH_HT_MASK_R31];
     if (s->gen != gen)
-      return -2;
+      return -1;
     if (s->ent == ent)
-      return s->head;
+      return (int32_t)(s - buf->ht);
   }
-  return -2;
+  return -1;
+}
+
+SJ_OPT_API int32_t sj_preflush_buf_find_head_r31(const SjPreflushDirtyBufR31 *buf,
+                                                 const uint8_t *ent)
+{
+  int32_t slot = sj_preflush_buf_slot_r31(buf, ent);
+  return slot < 0 ? -2 : buf->ht[slot].head;
+}
+
+/* A removed queue entry is no longer a deduplication hit. Keep the probe
+   chain intact, but detach the old netvar list before any pointer reuse. */
+SJ_OPT_API void sj_preflush_buf_unqueue_r31(SjPreflushDirtyBufR31 *buf, const void *ent)
+{
+  int32_t slot = sj_preflush_buf_slot_r31(buf, ent);
+  if (slot >= 0) buf->ht[slot].head = -2;
 }
 
 #ifndef STARVEJIT_OPT_UNIT_TEST
@@ -152,8 +168,10 @@ static inline void sj_preflush_buf_drain_to_cache_r31(SjEntNetCache *c, uint8_t 
     int32_t idx = head;
     while (idx >= 0) {
       uint8_t *nv = g_preflush_ev_buf.nodes[idx].nv;
-      if (nv && (nv[0x08] & 0x01u))
+      if (nv && (nv[0x08] & 0x01u)) {
         sj_ent_cache_on_set(c, nv);
+        c->in_wall_queue = 1;
+      }
       idx = g_preflush_ev_buf.nodes[idx].next;
     }
   }
@@ -174,12 +192,10 @@ static void sj_nv_enqueue_dirty_owner(uint8_t *owner, uint8_t *n)
   /* Opt 70C + Opt 74A: During pre-flush spawn (owner[0x1aa]==0), skip allocating
      SjEntNetCache, record event-bearing netvars into g_preflush_ev_buf, and
      deduplicate g_dirty_nv_vec across non-consecutive pushes! */
-  if (g_opt_nv_spawn_r27 &&
+  if (g_opt_nv_spawn_r27 && g_opt_emwu_preflush_r31 &&
       sj_nv_preflush_should_skip_cache_r27(owner[0x1aa], c != NULL)) {
     int already_q = 0;
-    int tracked = g_opt_emwu_preflush_r31
-        ? sj_preflush_buf_record_r31(&g_preflush_ev_buf, owner, n, &already_q)
-        : 0;
+    int tracked = sj_preflush_buf_record_r31(&g_preflush_ev_buf, owner, n, &already_q);
     if (!tracked || !already_q) {
       void **beg = *q_beg;
       void **end = *q_end;
@@ -196,10 +212,7 @@ static void sj_nv_enqueue_dirty_owner(uint8_t *owner, uint8_t *n)
     }
     return;
   }
-  if (!c) {
-    c = sj_ent_cache_get(owner, 1);
-    if (c) sj_preflush_buf_drain_to_cache_r31(c, owner);
-  }
+  if (!c) c = sj_ent_cache_get(owner, 1);
   if (c) {
     if (!c->in_wall_queue) {
       void **end = *q_end;
@@ -579,7 +592,8 @@ DEFINE_NV_HOOKS(14)
 static void sj_ent_serialize_hook(void *ent, void *bs, uint8_t fullSync)
 {
   const uint8_t *e = (const uint8_t *)ent;
-  if (!fullSync && e[0x168] == 0 && (e[0x1a9] & 0xfeu) == 0)
+  if (!fullSync && e[0x168] == 0 && (sj_ent_pending_flags(e) & 0xfeu) == 0 &&
+      *(void *const *)(e + 0x1b8))
     return;
   g_orig_ent_serialize(ent, bs, fullSync);
 }
@@ -589,6 +603,9 @@ static uint8_t sj_ent_serialize_lua_hook(void *ent, void *bs, uint8_t fullSync)
   typedef void (*bs_write1_fn)(void *bs);
   typedef void (*bs_set_off_fn)(void *bs, uint32_t off);
   uint8_t *e = (uint8_t *)ent;
+  /* Ownerless NetVars cannot update dirty_mask or nondefault_mask. */
+  if (!*(void *const *)(e + 0x1b8))
+    return g_orig_ent_serialize_lua(ent, bs, fullSync);
   uint8_t cur = e[0x1a9];
   uint8_t eff = fullSync ? (uint8_t)(cur | e[0x1a8]) : cur;
 
@@ -675,24 +692,30 @@ static void sj_ent_post_serialize_hook(void *ent)
 {
   uint8_t *e = (uint8_t *)ent;
 
+  if (!*(void *const *)(e + 0x1b8)) {
+    g_orig_ent_post_serialize(ent);
+    return;
+  }
   if (e[0x168] != 0) {
     g_orig_ent_post_serialize(ent);
     SjEntNetCache *c = sj_ent_cache_get(e, 0);
     if (c)
       memset(c->dirty_mask, 0, sizeof(c->dirty_mask));
-    e[0x1a9] = 0x00;
+    e[0x1a9] = 0x02u;
     return;
   }
 
   uint8_t dirty = e[0x1a9];
-  if (dirty == 0)
+  if (dirty == 0) {
+    e[0x1a9] = 0x02u;
     return;
+  }
 
   if (dirty & 0x02u) {
     uint64_t node_count = *(const uint64_t *)(e + 0x1a0);
     if (node_count == 0) {
       dirty &= (uint8_t)~0x02u;
-      e[0x1a9] = 0x00;
+      e[0x1a9] = 0x02u;
       e[0x1a8] = (uint8_t)((e[0x1a8] | (dirty & (uint8_t)~0x04u)) ^ (dirty & 0x04u));
       return;
     }
@@ -702,14 +725,14 @@ static void sj_ent_post_serialize_hook(void *ent)
       g_orig_ent_post_serialize(ent);
       if (c)
         memset(c->dirty_mask, 0, sizeof(c->dirty_mask));
-      e[0x1a9] = 0x00;
+      e[0x1a9] = 0x02u;
       return;
     }
     sj_ent_cache_on_post_serialize_fast(c, &e[0x1a9], &e[0x1a8]);
     return;
   }
 
-  e[0x1a9] = 0x00;
+  e[0x1a9] = 0x02u;
   e[0x1a8] = (uint8_t)((e[0x1a8] | (dirty & (uint8_t)~0x04u)) ^ (dirty & 0x04u));
 }
 
@@ -736,6 +759,10 @@ static void sj_ent_set_pristine_hook(void *ent)
 {
   uint8_t *e = (uint8_t *)ent;
   uint8_t *nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
+  if (e && !*(void *const *)(e + 0x1b8)) {
+    g_orig_ent_set_pristine(ent);
+    return;
+  }
   if (e && g_opt_set_pristine_fast && nm && nm[0x2d1] != 0) {
     typedef void *(*comp_asnet_fn)(void *comp);
     typedef void (*comp_void_fn)(void *comp);
@@ -805,15 +832,15 @@ static void sj_ent_set_pristine_hook(void *ent)
       }
     }
 
-    /* 4. Clear entity dirty/ever-dirty bytes (Opt 10 pristine state). */
+    /* 4. Match the pristine word 0x0200 at 0x1ab9ed. */
     e[0x1a8] = 0x00;
-    e[0x1a9] = 0x00;
+    e[0x1a9] = 0x02u;
     if (g_opt_nv_spawn_r27) {
       void ***q_beg = (void ***)(g_opt_pie + DST_OFF_DIRTY_NV_VEC_BEGIN);
       void ***q_end = (void ***)(g_opt_pie + DST_OFF_DIRTY_NV_VEC_END);
       int popped = sj_nv_pristine_tail_pop_r27(*q_beg, q_end, e);
-      if (c && popped > 0)
-        c->in_wall_queue = 0;
+      if (popped && !c && g_opt_emwu_preflush_r31)
+        sj_preflush_buf_unqueue_r31(&g_preflush_ev_buf, e);
     }
     if (c) sj_ent_cache_on_set_pristine(c);
     return;
@@ -821,7 +848,7 @@ static void sj_ent_set_pristine_hook(void *ent)
 
   g_orig_ent_set_pristine(ent);
   if (nm && nm[0x2d1] != 0) {
-    e[0x1a9] = 0x00;
+    e[0x1a9] = 0x02u;
     SjEntNetCache *c = sj_ent_cache_get(e, 0);
     if (c) sj_ent_cache_on_set_pristine(c);
   }
@@ -844,6 +871,7 @@ static void sj_ent_mark_all_dirty_hook(void *ent)
   ptrdiff_t old_cnt = *q_end - *q_beg;
 
   g_orig_ent_mark_all_dirty(ent);
+  if (!*(void *const *)(e + 0x1b8)) return;
 
   if (*(const uint64_t *)(e + 0x1a0) != 0) {
     e[0x1a9] |= 0x02u;
@@ -1223,7 +1251,11 @@ static void sj_rbtree_mnetvars_erase_hook(void *tree, void *node_ptr)
   }
 }
 
+#if SJ_DST_CONTRACT_LINUX_REG_NV_RETURNS_BOOL
+static uint8_t sj_ent_register_nv_fast(void *ent, uint32_t hash, void *nv)
+#else
 static void sj_ent_register_nv_fast(void *ent, uint32_t hash, void *nv)
+#endif
 {
   typedef void *(*op_new_fn)(size_t sz);
   typedef void (*rb_ins_rebal_fn)(uint8_t ins_left, void *x, void *p, void *hdr);
@@ -1231,10 +1263,17 @@ static void sj_ent_register_nv_fast(void *ent, uint32_t hash, void *nv)
   void *header = e + 0x180;
   int ins_left = 1, dup = 0;
   void *parent = sj_rbtree_find_insert_pos(header, hash, &ins_left, &dup);
+#if SJ_DST_CONTRACT_LINUX_REG_NV_RETURNS_BOOL
+  uint8_t inserted = 1u;
+#endif
 
   if (dup) {
-    /* Preserve exact Klei duplicate warning log + overwrite path. */
+    /* Preserve exact Klei duplicate overwrite + return/warning path. */
+#if SJ_DST_CONTRACT_LINUX_REG_NV_RETURNS_BOOL
+    inserted = g_orig_ent_register_nv(ent, hash, nv);
+#else
     g_orig_ent_register_nv(ent, hash, nv);
+#endif
   } else {
     uint8_t *node = g_slab_rbnode_active
         ? (uint8_t *)sj_slab_alloc(&g_slab_rbnode)
@@ -1242,7 +1281,11 @@ static void sj_ent_register_nv_fast(void *ent, uint32_t hash, void *nv)
     if (!node)
       node = (uint8_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(0x30u);
     if (!node) {
+#if SJ_DST_CONTRACT_LINUX_REG_NV_RETURNS_BOOL
+      inserted = g_orig_ent_register_nv(ent, hash, nv);
+#else
       g_orig_ent_register_nv(ent, hash, nv);
+#endif
     } else {
       *(uint32_t *)(node + 0x20) = hash;
       *(void **)(node + 0x28) = nv;
@@ -1259,6 +1302,9 @@ static void sj_ent_register_nv_fast(void *ent, uint32_t hash, void *nv)
     SjEntNetCache *c = sj_ent_cache_get(ent, 0);
     if (c) sj_ent_cache_on_register_nv(c);
   }
+#if SJ_DST_CONTRACT_LINUX_REG_NV_RETURNS_BOOL
+  return inserted;
+#endif
 }
 
 #if defined(STARVEJIT_OPT_UNIT_TEST) || defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
@@ -1824,6 +1870,20 @@ static void sj_ev_filter_with_sg_brain(lua_State *L, int ents_idx, uint32_t guid
 }
 #endif
 
+#if SJ_DST_CONTRACT_LINUX_REG_NV_RETURNS_BOOL
+static uint8_t sj_ent_register_nv_hook(void *ent, uint32_t hash, void *nv)
+{
+  uint8_t ret;
+  if (g_opt_netvar_fast_reg)
+    return sj_ent_register_nv_fast(ent, hash, nv);
+  ret = g_orig_ent_register_nv(ent, hash, nv);
+  {
+    SjEntNetCache *c = sj_ent_cache_get(ent, 0);
+    if (c) sj_ent_cache_on_register_nv(c);
+  }
+  return ret;
+}
+#else
 static void sj_ent_register_nv_hook(void *ent, uint32_t hash, void *nv)
 {
   if (g_opt_netvar_fast_reg) {
@@ -1834,6 +1894,7 @@ static void sj_ent_register_nv_hook(void *ent, uint32_t hash, void *nv)
   SjEntNetCache *c = sj_ent_cache_get(ent, 0);
   if (c) sj_ent_cache_on_register_nv(c);
 }
+#endif
 
 #ifndef STARVEJIT_OPT_UNIT_TEST
 #define SJ_EMWU_EV_CACHE_SIZE 64u

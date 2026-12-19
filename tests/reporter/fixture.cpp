@@ -1,5 +1,6 @@
 // This disposable process exercises the observer without a game or a network DSN.
 #include "../../dst/telemetry/sj_telemetry.h"
+#include "../../dst/builds/active_meta.inc"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -132,7 +133,7 @@ int main(int argc, char **argv)
     page->mjit_mcode_bytes=4096;
     page->mjit_arenas=1;
     sj_telemetry_copy_str(page->engine_version,sizeof(page->engine_version),SJ_RELEASE);
-    sj_telemetry_copy_str(page->dst_build,sizeof(page->dst_build),"765779");
+    sj_telemetry_copy_str(page->dst_build,sizeof(page->dst_build),SJ_DST_TARGET_BUILD_STR);
     sj_telemetry_copy_str(page->last_trace_loc,sizeof(page->last_trace_loc),"scripts/fixture.lua:42");
     sj_telemetry_copy_str(page->active_patches,sizeof(page->active_patches),"fixture,bridge");
     sj_telemetry_copy_str(page->starvejit_log_path,sizeof(page->starvejit_log_path),"injector.log");

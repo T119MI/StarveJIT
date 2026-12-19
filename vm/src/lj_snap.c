@@ -350,7 +350,7 @@ static BCReg snap_usedef_frame(jit_State *J, GCproto *pt, TValue *fbase,
 	  for (s = 0; s < bc_a(ins); s++) DEF_SLOT(s);
 	  return 0;
 	}
-      } else if (op == BC_VARG) {
+      } else if (op == BC_FR2 || op == BC_VARG) {
 	return maxslot;  /* NYI: punt. */
       } else if (op == BC_KNIL) {
 	for (s = bc_a(ins); s <= bc_d(ins); s++) DEF_SLOT(s);
@@ -1129,7 +1129,7 @@ static void snap_unsink(jit_State *J, GCtrace *T, ExitState *ex,
   {
     IRIns *irs, *irlast;
     GCtab *t = ir->o == IR_TDUP ? lj_tab_dup(J->L, ir_ktab(&T->ir[ir->op1])) :
-	       ir->o == IR_TNEW ? lj_tab_new(J->L, ir->op1, ir->op2) :
+	       ir->o == IR_TNEW ? lj_tab_new_ctor(J->L, ir->op1, ir->op2) :
 				  lj_tab_new(J->L, 0, 0);
     settabV(J->L, o, t);
     irlast = &T->ir[T->snap[snapno].ref];
@@ -1308,7 +1308,7 @@ const BCIns *lj_snap_restore(jit_State *J, void *exptr)
       break;
     }
     /* fallthrough */
-  case BC_CALLM: case BC_CALLMT: case BC_RETM: case BC_TSETM:
+  case BC_FR2: case BC_CALLM: case BC_CALLMT: case BC_RETM: case BC_TSETM:
     L->top = frame + snap->nslots;
     break;
   }

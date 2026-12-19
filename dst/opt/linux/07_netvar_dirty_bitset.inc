@@ -52,7 +52,11 @@ typedef uint8_t (*nv_ser_fn)(void *nv, void *bs);
 typedef void (*ent_ser_fn)(void *ent, void *bs, uint8_t fullSync);
 typedef uint8_t (*ent_ser_lua_fn)(void *ent, void *bs, uint8_t fullSync);
 typedef void (*ent_void_fn)(void *ent);
+#if SJ_DST_CONTRACT_LINUX_REG_NV_RETURNS_BOOL
+typedef uint8_t (*ent_reg_nv_fn)(void *ent, uint32_t hash, void *nv);
+#else
 typedef void (*ent_reg_nv_fn)(void *ent, uint32_t hash, void *nv);
+#endif
 typedef void (*sim_push_ev_fn)(void *sim, const char *name, uint32_t guid);
 
 #define SJ_ENT_CACHE_FREELIST_MAX 2048u
@@ -76,6 +80,7 @@ static size_t g_ev_dirty_slab_freelist_cnt = 0;
 #endif
 static uint32_t g_nv_layout_gen = 1u;
 static int g_opt_netvar_evfast = 1;
+static int g_opt_netvar_on = 0;
 
 #define SJ_NV_NUM_TYPES 15
 static nv_lua_fn      g_orig_nv_set[SJ_NV_NUM_TYPES];
@@ -310,6 +315,23 @@ static inline void sj_ent_cache_prefetch_val(const void *ent)
   }
 }
 
+#ifndef STARVEJIT_OPT_UNIT_TEST
+static inline void sj_preflush_buf_drain_to_cache_r31(SjEntNetCache *c, uint8_t *owner);
+#endif
+
+/* A fallback setter (string or array) can be the first operation needing
+   storage after several scalar writes. Transfer those writes exactly once,
+   whichever allocation path first publishes the cache. */
+static inline void sj_ent_cache_init(SjEntNetCache *c, void *ent)
+{
+  c->ent = ent;
+  c->layout_dirty = 1;
+#ifndef STARVEJIT_OPT_UNIT_TEST
+  if (g_opt_nv_spawn_r27)
+    sj_preflush_buf_drain_to_cache_r31(c, (uint8_t *)ent);
+#endif
+}
+
 static SjEntNetCache *sj_ent_cache_dense_create_r34(void *ent)
 {
   SjEntNetCache *c;
@@ -342,8 +364,7 @@ static SjEntNetCache *sj_ent_cache_dense_create_r34(void *ent)
       return NULL;
     }
   }
-  c->ent = ent;
-  c->layout_dirty = 1;
+  sj_ent_cache_init(c, ent);
   g_ent_cache_dense_r34[new_idx - 1u] = c;
   *(uint32_t *)((uint8_t *)ent + 0x1fc) = new_idx;
   return c;
@@ -398,8 +419,7 @@ static SjEntNetCache *sj_ent_cache_get_hash_slow(void *ent, int create)
         c = (SjEntNetCache *)calloc(1, sizeof(SjEntNetCache));
         if (!c) return NULL;
       }
-      c->ent = ent;
-      c->layout_dirty = 1;
+      sj_ent_cache_init(c, ent);
       if (first_tomb) {
         first_tomb->key = k;
         first_tomb->val = c;
@@ -434,6 +454,26 @@ sj_ent_cache_get(void *ent, int create)
     return sj_ent_cache_dense_create_r34(ent);
   }
   return sj_ent_cache_get_hash_slow(ent, create);
+}
+
+/* Stock keeps bit 1 armed even when the last packet was empty. Only a
+   current, tracked layout can prove that a networked entity has no writes.
+   A ShardNetwork without Network has no setter back-pointer (0x195eba). */
+static inline uint8_t sj_ent_pending_flags(const uint8_t *e)
+{
+  uint8_t flags = e[0x1a9];
+  if ((flags & 2u) != 0 && g_opt_netvar_on && *(void *const *)(e + 0x1b8)) {
+    uint64_t count = *(const uint64_t *)(e + 0x1a0);
+    if (count != 0) {
+      const SjEntNetCache *c = sj_ent_cache_get((void *)e, 0);
+      if (!c || c->layout_dirty || c->has_unknown_dirty || c->count != count)
+        return flags;
+      for (uint32_t w = 0; w < c->mask_words; w++)
+        if (c->dirty_mask[w]) return flags;
+    }
+    flags &= (uint8_t)~2u;
+  }
+  return flags;
 }
 
 static void sj_ent_cache_remove(void *ent)
@@ -733,7 +773,7 @@ SJ_OPT_API void sj_ent_cache_on_post_serialize_fast(SjEntNetCache *c,
       }
     }
   }
-  *ent_dirty = 0x00;
+  *ent_dirty = 0x02u;  /* Stock PostSerialize, 0x1ac510. */
   *ent_ever = (uint8_t)((*ent_ever | (dirty & (uint8_t)~0x04u)) ^ (dirty & 0x04u));
 }
 

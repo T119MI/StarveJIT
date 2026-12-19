@@ -23,8 +23,9 @@ static inline uint8_t *sj_srv_ent_resolve(void *proxy)
   return *(uint8_t **)(p + 0x00);
 }
 
-/* Refresh cComponentProxy cached component pointer (mirrors 0x061730 without
-   logging; returns NULL on invalid so caller returns -1 for clean deopt). */
+/* Refresh cComponentProxy cached component pointer (mirrors cComponentProxy::Resolve
+   without mutating proxy+0x08/+0x1c on stale GUID so pure-read leaves stay side-effect
+   free and stock Resolve logs/clears stale proxies on deopt). */
 static inline uint8_t *sj_srv_comp_resolve(void *proxy)
 {
   uint8_t *p = (uint8_t *)proxy;
@@ -37,10 +38,8 @@ static inline uint8_t *sj_srv_comp_resolve(void *proxy)
       if (sim_gen > cached_gen) {
         uint8_t *ent = *(uint8_t **)(comp + 0x18);
         uint32_t expected_guid = *(const uint32_t *)(p + 0x18);
-        if (!ent || *(const uint32_t *)(ent + 0x08) != expected_guid) {
-          *(void **)(p + 0x08) = NULL;
-          comp = NULL;
-        }
+        if (!ent || *(const uint32_t *)(ent + 0x08) != expected_guid)
+          return NULL;
         *(uint32_t *)(p + 0x1c) = sim_gen;
       }
     }
@@ -149,7 +148,11 @@ SJ_SRV_API int32_t sj_srv_dir_tr_get_scale(void *proxy, double *out3)
 
 static int32_t sj_srv_dir_tr_get_rot(void *proxy, double *out)
 {
+#if SJ_DST_CONTRACT_TRANSFORM_VALIDATE_PROXY
+  uint8_t *comp = sj_srv_comp_resolve(proxy);
+#else
   uint8_t *comp = *(uint8_t **)((uint8_t *)proxy + 0x08);
+#endif
   float deg2rad;
   if (!comp) return -1;
   deg2rad = *(const float *)(g_srv_base + g_srv_rvas->direct.const_deg2rad);
@@ -175,7 +178,7 @@ SJ_SRV_API int32_t sj_srv_dir_phys_get_radius(void *proxy, double *out)
 {
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const float *)(comp + 0x30));
+  out[0] = (double)(*(const float *)(comp + SJ_PHYS_WIN_OFF_RADIUS));
   return 1;
 }
 
@@ -183,7 +186,7 @@ static int32_t sj_srv_dir_phys_get_mass(void *proxy, double *out)
 {
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const float *)(comp + 0x34));
+  out[0] = (double)(*(const float *)(comp + SJ_PHYS_WIN_OFF_MASS));
   return 1;
 }
 
@@ -191,14 +194,14 @@ static int32_t sj_srv_dir_phys_is_active(void *proxy)
 {
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
-  return (comp[0xa4] != 0) ? 1 : 0;
+  return (comp[SJ_PHYS_WIN_OFF_ACTIVE] != 0) ? 1 : 0;
 }
 
 static int32_t sj_srv_dir_phys_get_cmask(void *proxy, double *out)
 {
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const int16_t *)(comp + 0xac));
+  out[0] = (double)(*(const int16_t *)(comp + SJ_PHYS_WIN_OFF_CMASK));
   return 1;
 }
 
@@ -206,7 +209,7 @@ static int32_t sj_srv_dir_phys_get_cgroup(void *proxy, double *out)
 {
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const int16_t *)(comp + 0xb0));
+  out[0] = (double)(*(const int16_t *)(comp + SJ_PHYS_WIN_OFF_CGROUP));
   return 1;
 }
 
@@ -214,9 +217,9 @@ SJ_SRV_API int32_t sj_srv_dir_phys_get_motor_vel(void *proxy, double *out3)
 {
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
-  out3[0] = (double)(*(const float *)(comp + 0x54));
-  out3[1] = (double)(*(const float *)(comp + 0x58));
-  out3[2] = (double)(*(const float *)(comp + 0x5c));
+  out3[0] = (double)(*(const float *)(comp + SJ_PHYS_WIN_OFF_MOTOR_X));
+  out3[1] = (double)(*(const float *)(comp + SJ_PHYS_WIN_OFF_MOTOR_Y));
+  out3[2] = (double)(*(const float *)(comp + SJ_PHYS_WIN_OFF_MOTOR_Z));
   return 0;
 }
 
@@ -457,28 +460,28 @@ static void sj_srv_pw_ro_reset_if_g(global_State *g)
 SJ_SRV_API int sj_srv_phys_should_be_active(const uint8_t *phys)
 {
   const uint8_t *ent;
-  if (!phys || phys[0xa4] == 0)
+  if (!phys || phys[SJ_PHYS_WIN_OFF_ACTIVE] == 0)
     return 0;
-  ent = *(const uint8_t *const *)(phys + 0x18);
+  ent = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_OWNER_ENT);
   if (!ent)
     return 0;
-  if (*(const uint16_t *)(phys + 0xa6) == 0 &&
+  if (*(const uint16_t *)(phys + SJ_PHYS_WIN_OFF_WAKE_CNT) == 0 &&
       ent[0x1c4] != 0 &&
-      phys[0xa5] == 0)
+      phys[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] == 0)
     return 0;
   if (*(void *const *)(ent + 0xa0) != NULL)
     return 0;
   return 1;
 }
 
-/* Exact Win64 Build 765779 Bullet membership check: btRigidBody::m_broadphaseHandle
+/* Exact Win64 Bullet membership check: btRigidBody::m_broadphaseHandle
    is at body + 0xc8 on MSVC x64 (srv 0x09a040 / cli 0x0a5850, +0x54/+0x81). */
 SJ_SRV_API int sj_srv_phys_is_in_world_now(const uint8_t *phys)
 {
   const uint8_t *body;
   if (!phys)
     return 0;
-  body = *(const uint8_t *const *)(phys + 0x78);
+  body = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_BODY);
   if (!body)
     return 0;
   return (*(void *const *)(body + 0xc8) != NULL) ? 1 : 0;
@@ -969,7 +972,7 @@ static void sj_srv_phys_update_active_hook(void *comp, uint8_t notify_lua)
     g_orig_srv_phys_update_active(comp, notify_lua);
     return;
   }
-  body = *(const uint8_t *const *)(p + 0x78);
+  body = *(const uint8_t *const *)(p + SJ_PHYS_WIN_OFF_BODY);
   if (!body)
     return;
 
@@ -983,7 +986,7 @@ static void sj_srv_phys_update_active_hook(void *comp, uint8_t notify_lua)
       if (g_srv_phys_suppress_wake_lua) {
         notify_lua = 0u;
       } else if (!g_srv_phys_in_direct_bridge) {
-        const uint8_t *ent = *(const uint8_t *const *)(p + 0x18);
+        const uint8_t *ent = *(const uint8_t *const *)(p + SJ_PHYS_WIN_OFF_OWNER_ENT);
         if (ent) {
           const uint8_t *sim = *(const uint8_t *const *)(ent + 0xf0);
           lua_State *L = sim ? *(lua_State *const *)(sim + 0xb0) : NULL;
@@ -1007,14 +1010,24 @@ static void sj_srv_phys_update_active_hook(void *comp, uint8_t notify_lua)
 
 static int sj_srv_install_phys_update_active(void)
 {
-  /* Exact 23B prologue of cPhysicsComponent::UpdateActiveState (srv 0x09a040 /
-     cli 0x0a5850): mov [rsp+8],rbx (5B); push rdi; sub rsp,0x20; mov rdi,rcx;
-     mov rcx,[rcx+0x78]; movzx ebx,dl; test rcx,rcx. Stolen prefix = 5B (0 RIP-rel). */
+  /* Exact prologue of cPhysicsComponent::UpdateActiveState:
+     mov [rsp+8],rbx (5B); push rdi; sub rsp,0x20; mov rdi,rcx;
+     mov rcx,[rcx+SJ_PHYS_WIN_OFF_BODY]; movzx ebx,dl; test rcx,rcx.
+     Stolen prefix = 5B (0 RIP-rel). */
+#if SJ_PHYS_WIN_OFF_BODY >= 0x80u
+  static const uint8_t sig_phys_upd_act[26] = {
+    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
+    0xec, 0x20, 0x48, 0x8b, 0xf9, 0x48, 0x8b, 0x89,
+    (uint8_t)SJ_PHYS_WIN_OFF_BODY, 0x00, 0x00, 0x00, 0x0f, 0xb6, 0xda,
+    0x48, 0x85, 0xc9
+  };
+#else
   static const uint8_t sig_phys_upd_act[23] = {
     0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
     0xec, 0x20, 0x48, 0x8b, 0xf9, 0x48, 0x8b, 0x49,
-    0x78, 0x0f, 0xb6, 0xda, 0x48, 0x85, 0xc9
+    (uint8_t)SJ_PHYS_WIN_OFF_BODY, 0x0f, 0xb6, 0xda, 0x48, 0x85, 0xc9
   };
+#endif
   uintptr_t orig_upd = 0;
 
   if (!sj_srv_install_detour(g_srv_rvas->bullet.phys_update_active,
@@ -1053,7 +1066,7 @@ SJ_SRV_API int sj_srv_phys_vel_is_leaf_safe(int has_waker, int waker_enabled)
 
 static inline int sj_srv_phys_vel_safe(const uint8_t *phys)
 {
-  const uint8_t *waker = *(const uint8_t *const *)(phys + 0x20);
+  const uint8_t *waker = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_WAKER);
   return sj_srv_phys_vel_is_leaf_safe(waker != NULL, waker ? (waker[0x50] != 0) : 0);
 }
 
@@ -1118,15 +1131,15 @@ static inline int sj_srv_setpos_safe(const uint8_t *tr, const uint8_t *phys,
   dz = nz - *(const float *)(tr + 0x58);
 
   if (phys) {
-    const uint8_t *body = *(const uint8_t *const *)(phys + 0x78);
+    const uint8_t *body = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_BODY);
     has_phys = 1;
     if (body) {
       in_bullet = (*(void *const *)(body + 0xc8) != NULL);
       body_flag0 = ((body[0xe8] & 1u) != 0);
-      want_active = (phys[0xa4] != 0) &&
-                    ((*(const uint16_t *)(phys + 0xa6) != 0) ||
+      want_active = (phys[SJ_PHYS_WIN_OFF_ACTIVE] != 0) &&
+                    ((*(const uint16_t *)(phys + SJ_PHYS_WIN_OFF_WAKE_CNT) != 0) ||
                      (ent[0x1c4] == 0) ||
-                     (phys[0xa5] != 0)) &&
+                     (phys[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] != 0)) &&
                     !has_parent;
     }
   }
@@ -1426,7 +1439,7 @@ static int32_t sj_srv_dir_phys_get_height(void *proxy, double *out)
 {
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const float *)(comp + 0x38));
+  out[0] = (double)(*(const float *)(comp + SJ_PHYS_WIN_OFF_HEIGHT));
   return 1;
 }
 
@@ -1501,7 +1514,7 @@ static int32_t sj_srv_dir_phys_teleport(void *proxy, double x, double y, double 
   pos[0] = (float)x; pos[1] = (float)y; pos[2] = (float)z;
   if (!isfinite(pos[0]) || !isfinite(pos[1]) || !isfinite(pos[2]))
     return -1; /* Opt 64A: let stock handle NaN/Inf safely */
-  tr = *(uint8_t **)(comp + 0x28);
+  tr = *(uint8_t **)(comp + SJ_PHYS_WIN_OFF_TRANSFORM);
   if (!sj_srv_setpos_safe(tr, comp, pos[0], pos[1], pos[2]))
     return -1; /* Opt 64A */
   ((setpos_fn)(g_srv_base + g_srv_rvas->direct.fn_phys_set_pos))(comp, pos, 1);
@@ -1524,7 +1537,7 @@ static int32_t sj_srv_dir_phys_coll_with(void *proxy, int32_t m)
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
   ((fn_t)(g_srv_base + g_srv_rvas->direct.fn_phys_set_cmask))(
-      comp, (uint16_t)(*(const uint16_t *)(comp + 0xac) | (uint16_t)m));
+      comp, (uint16_t)(*(const uint16_t *)(comp + SJ_PHYS_WIN_OFF_CMASK) | (uint16_t)m));
   return 0;
 }
 
@@ -1534,7 +1547,7 @@ static int32_t sj_srv_dir_phys_clr_collwith(void *proxy, int32_t m)
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
   ((fn_t)(g_srv_base + g_srv_rvas->direct.fn_phys_set_cmask))(
-      comp, (uint16_t)(*(const uint16_t *)(comp + 0xac) & (uint16_t)(~m)));
+      comp, (uint16_t)(*(const uint16_t *)(comp + SJ_PHYS_WIN_OFF_CMASK) & (uint16_t)(~m)));
   return 0;
 }
 
@@ -1590,9 +1603,9 @@ static int32_t sj_srv_dir_phys_set_active(void *proxy, int32_t b)
   uint8_t en = b ? 1u : 0u;
   int has_body, in_world, want_after, act;
   if (!comp) return -1;
-  if (comp[0xa4] == en)
+  if (comp[SJ_PHYS_WIN_OFF_ACTIVE] == en)
     return 0; /* Exact match to SetActive +0x04: unchanged active flag is a no-op! */
-  has_body = (*(void *const *)(comp + 0x78) != NULL);
+  has_body = (*(void *const *)(comp + SJ_PHYS_WIN_OFF_BODY) != NULL);
   if (!has_body) {
     ((fn_t)(g_srv_base + g_srv_rvas->direct.fn_phys_set_active))(comp, en);
     return 0;
@@ -1600,12 +1613,12 @@ static int32_t sj_srv_dir_phys_set_active(void *proxy, int32_t b)
   if (!g_srv_phys_update_active_hooked)
     return -1;
   in_world = sj_srv_phys_is_in_world_now(comp);
-  /* Predict want_after without mutating comp[0xa4] permanently. */
+  /* Predict want_after without mutating comp[active] permanently. */
   {
-    uint8_t saved = comp[0xa4];
-    comp[0xa4] = en;
+    uint8_t saved = comp[SJ_PHYS_WIN_OFF_ACTIVE];
+    comp[SJ_PHYS_WIN_OFF_ACTIVE] = en;
     want_after = sj_srv_phys_should_be_active(comp);
-    comp[0xa4] = saved;
+    comp[SJ_PHYS_WIN_OFF_ACTIVE] = saved;
   }
   act = sj_srv_phys_direct_action_decide(1, in_world, want_after, 1,
                                          (want_after && !in_world)
@@ -1628,7 +1641,7 @@ static int32_t sj_srv_dir_phys_set_dontrem(void *proxy, int32_t b)
   uint8_t en = b ? 1u : 0u;
   int has_body, in_world, want_after, act;
   if (!comp) return -1;
-  has_body = (*(void *const *)(comp + 0x78) != NULL);
+  has_body = (*(void *const *)(comp + SJ_PHYS_WIN_OFF_BODY) != NULL);
   if (!has_body) {
     ((fn_t)(g_srv_base + g_srv_rvas->direct.fn_phys_set_dontrem))(comp, en);
     return 0;
@@ -1637,10 +1650,10 @@ static int32_t sj_srv_dir_phys_set_dontrem(void *proxy, int32_t b)
     return -1;
   in_world = sj_srv_phys_is_in_world_now(comp);
   {
-    uint8_t saved = comp[0xa5];
-    comp[0xa5] = en;
+    uint8_t saved = comp[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP];
+    comp[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] = en;
     want_after = sj_srv_phys_should_be_active(comp);
-    comp[0xa5] = saved;
+    comp[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] = saved;
   }
   act = sj_srv_phys_direct_action_decide(1, in_world, want_after, 1,
                                          (want_after && !in_world)

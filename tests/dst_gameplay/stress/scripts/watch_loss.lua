@@ -43,7 +43,7 @@ local function removed(inst)
         cause="unknown",
     }
     -- Require both the matching sleep event and Klei's removal call site.
-    -- The line is specific to DST 765779. Never infer the cause from range.
+    -- The three supported builds share this source location. Check it on each port.
     if event.asleep and event.sleep_tick and debug and debug.getinfo then
         for level=2,18 do
             local frame = debug.getinfo(level, "Sl")

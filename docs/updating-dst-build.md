@@ -2,86 +2,64 @@
 
 StarveJIT never patches game executables on disk. Instead, each injector verifies the exact host binary identity before activating any detour — so an unsupported DST patch automatically and safely falls back to Vanilla until the tables below are updated.
 
-This playbook lists every binary identity, offset table, verifier, and test gate required to port StarveJIT from Build `765779` to a new 64-bit DST build.
+This playbook lists every binary identity, centralized build profile (`dst/builds/<build>/`), static verifier, and test gate required to port StarveJIT to a new 64-bit DST build. The release set in `dst/builds/active_build.json` selects the default and all additional builds. Adding an unfinished directory does not enable it.
 
 ---
 
-## Step 1: Collect Target Binary Identities
+## Step 1: Collect & Hash-Verify Matching Role Binaries
 
-Obtain the three official 64-bit executables for the new DST build:
-1. **Linux Dedicated Server:** `dontstarve_dedicated_server_nullrenderer_x64`
-   - Extract the 20-byte GNU Build-ID:
-     ```bash
-     readelf -n /path/to/dontstarve_dedicated_server_nullrenderer_x64 | grep "Build ID"
-     ```
-2. **Win64 Dedicated Server:** `dontstarve_dedicated_server_nullrenderer_x64.exe`
-3. **Win64 Client / Self-Hosted:** `dontstarve_steam_x64.exe`
-   - Extract PE64 `TimeDateStamp`, `SizeOfImage`, and `AddressOfEntryPoint` (e.g., via `python3 tools/verify_win64_rvas.py --server <srv> --client <cli>` or `x86_64-w64-mingw32-objdump -p`).
+Obtain the three official 64-bit executables from the **exact same DST build** (never mix a newer Windows pair with an older Linux binary):
+1. **Linux Dedicated Server:** `dontstarve_dedicated_server_nullrenderer_x64` (20-byte GNU Build-ID via `readelf -n ... | grep "Build ID"`)
+2. **Win64 Dedicated Server:** `dontstarve_dedicated_server_nullrenderer_x64.exe` (PE64 `TimeDateStamp`, `SizeOfImage`, `AddressOfEntryPoint`)
+3. **Win64 Client / Self-Hosted:** `dontstarve_steam_x64.exe` (PE64 `TimeDateStamp`, `SizeOfImage`, `AddressOfEntryPoint`)
 
 ---
 
-## Step 2: Update Linux Dedicated Server Offsets (`dst/`)
+## Step 2: Populate Authoritative Build Data & Generate C Slices (`dst/builds/<build>/`)
 
-1. **`dst/inject/sj_dst_inject.c`**
-   - Update the 20-byte `DST_BUILD_ID_*` array (currently `DST_BUILD_ID_765779`).
-   - Update Klei helper offsets (`DST_OFF_LUAOPEN_IO`, `DST_OFF_LUAOPEN_OS`, `DST_OFF_DB_ERRORFB`, `DST_OFF_LUA_GETERROR`).
-   - Re-locate all 115 Lua 5.1 C API / Klei / Profiler entrypoints in `g_hooks_*[]` and verify each starts with `endbr64` (`f3 0f 1e fa`) or update expected prologue checks.
-   - Update the startup log build string.
-2. **`dst/opt/sj_dst_opt_linux.c`** *(unity driver for `dst/opt/linux/*.inc`)*
-   - Update the PIE RVA `#define DST_OFF_*` block in `dst/opt/linux/01_rvas_765779.inc`, vtable RVAs, and any mid-function patch offsets.
-   - Re-verify critical C++ struct field offsets (`cEntity` NetVar dirty byte `0x1a9`, `Replica3` fields, `SpatialHash` / `cTransform` / `cPhysicsComponent` / Bullet layouts) against disassembly — compiler/SDK bumps can shift struct offsets even when function signatures match.
-   - Confirm every prologue verification array matches the new ELF bytes.
+All per-build binary identities, typed ABI struct layouts (`cPhysicsComponent`, `cAnimStateComponent`, etc.), calling/callback contracts (`SJ_DST_CONTRACT_*`), Lua 5.1 C-API / oracle hook tables, 33 `Luna<T>` registration tables, Linux PIE RVAs, Dual-Profile Win64 RVAs, and Win64 Client-exclusive RVAs are centralized in:
+- `dst/builds/<build>/build.json`
+- `dst/builds/<build>/bindings.json`
 
----
+1. Populate `dst/builds/<build>/{build,bindings}.json` from binary ground truth (never assume a uniform RVA displacement; audit every changed function body, typed ABI field offset, and calling convention).
+2. Generate the candidate and review the changes against the previous release. Inspect the Windows client and dedicated server separately. Keep conditional layout and API differences in the build contracts.
 
-## Step 3: Update Win64 Dual-Profile & Client Offsets (`dst/`)
-
-Win64 offsets live in **three** files — do not miss the injector or client-exclusive file!
-
-1. **`dst/inject/sj_dst_inject_win64.c`**
-   - Update both `DstProfile` entries (Client & Server): `name`, `timestamp`, `size_of_image`, `entry_point`, and Klei library/error offsets (`off_luaopen_io`, `off_luaopen_os`, `off_db_errorfb`, etc.).
-   - Update all 111 paired `{ client_rva, server_rva, sig[4] }` entries in `g_hooks_*[]`.
-2. **`dst/opt/sj_dst_win64_rvas.h`**
-   - Update `SJ_DST_WIN64_SRV_TS_*`, `SJ_DST_WIN64_CLI_TS_*`, `g_sj_win64_rvas_srv_*`, and `g_sj_win64_rvas_cli_*`, plus the dispatcher in `sj_win64_find_rvas()`.
-   - Re-locate the 33 NULL-terminated `Luna<T>::RegType[]` tables (18 proxy + 15 `net_*`) and vtable RVAs.
-   - Double-check **Client-vs-Server behavioral divergences** documented at the top of `dst/opt/sj_dst_win64_rvas.h`:
-     - `NetworkProxy:IsDedicated` & `GetIsHosting` (Server folds both to constant `1`; Client must read `g_netmgr + 0x1a58` — never bind `const_true` on Client!).
-     - Client-only `KLEI_ASSERT`-expanded prologues (`CLIENT_ASSERT_PROLOGUES` in `tools/verify_win64_rvas.py`).
-     - `cEntity` NetVar dirty/re-arm byte (`0x1c1 = 0x02`) and `cNetworkManager` flags (`isServer` `0x309`, `m_doneLoadingMap` `0x500`).
-3. **`dst/opt/sj_dst_opt_win64.c`** *(Client-exclusive hooks in `dst/opt/win64_client/*.inc` — NOT checked by `verify_win64_rvas.py`!)*
-   - Update all inline `dontstarve_steam_x64.exe` RVAs and byte-patch/prologue signatures for:
-     - `g_net_mgr` global pointer (`0x5faaf0UL` in 765779) and `m_doneLoadingMap`/`isServer` offsets.
-     - Opt 3 (`NetPace` + `PhysDefer`: `RM3::OnFramePacket`, `RakPeer::Receive`, Bullet `AddRigidBody` / `RemoveRigidBody` / `~PhysicsComponent`).
-     - Opt 7 (`BloomCull`: `SetRenderTarget`, `GetMatrix`, `DoesAnimBloom`, Anim/VFX/Image `Render`).
-     - Opt 8 (`GLES2` UniformCache + `fastanim_bones` trim).
-
----
-
-## Step 4: Verify RVAs, Prologues & Function Signatures
-
-1. Update `tools/verify_win64_rvas.py` profile symbol names (if build suffix changed) and `CLIENT_ASSERT_PROLOGUES` / `KNOWN_CLIENT_BODY_DIFF` only after manually inspecting disassembly.
-2. Run the full dual-EXE verifier against both new PE64 binaries:
    ```bash
-   DST_WIN64_SERVER="/path/to/dontstarve_dedicated_server_nullrenderer_x64.exe" \
-   DST_WIN64_CLIENT="/path/to/dontstarve_steam_x64.exe" \
-     python3 tools/verify_win64_rvas.py
+   python3 tools/dst_build/cli.py generate --build "$NEW"
+   python3 tools/dst_build/cli.py compare --old-build 768736 --new-build "$NEW" --json /tmp/dst-diff.json
+   python3 tools/dst_build/cli.py verify --build "$NEW" --dst-dir "$BINARIES/$NEW" --check-sha256
    ```
-   Require **100% pass, 0 errors** (PE headers, section placement, zero RVA collisions, prologue bytes, cross-EXE `.pdata` normalized fingerprints, vtable slots, and all 33 `Luna<T>::RegType[]` tables).
-3. Run `python3 tests/dst/test_win64_rvas.py` to confirm metadata completeness and regression checks.
-4. Manually verify all 111 hooks in `dst/inject/sj_dst_inject_win64.c` and all Opt 3/7/8 hooks in `dst/opt/sj_dst_opt_win64.c` load with **zero skipped hooks** on the real executables.
 
----
+3. After review, promote the candidate with `python3 tools/dst_build/cli.py generate --build "$NEW" --set-active`. This keeps the previously enabled builds. To retire a version, remove it from `compatibility_builds` and run `python3 tools/dst_build/cli.py generate --all`.
 
-## Step 5: Update Build Metadata & Documentation
+## Step 3. Check the release matrix
 
-Update the supported DST build number (and release version if bumping) across:
-- `workshop/modinfo.lua` (single source of truth for StarveJIT version; also lists DST build in 4 languages)
-- `workshop/description_zh.txt`, `workshop/description_en.txt`, `workshop/README.txt`
-- `README.md`, `README.en.md`, `REQUIREMENTS.md`, `CHANGELOG.md`
-- `tools/release/package_release.sh` (generated `README.txt` build strings)
-- `.github/ISSUE_TEMPLATE/bug_report.yml`
+Put each matching triple under `$BINARIES/<build>/` or `$BINARIES/<build>/bin64/`. Rebuild the two targets sequentially. The matrix requires all three executables for every enabled build, checks hashes and layouts, and runs the Windows and strict control-flow verifiers using each profile. An explicit directory takes precedence over installed games. When used on its own, `tools/verify_win64_rvas.py` detects the Windows client build and requires its server to match. An explicit `--build` pins the version. The Linux oracle prefers installed versions in release order unless you specify a directory.
 
-Run `python3 tools/check_repo_invariants.py` to confirm zero version or encoding mismatches.
+```bash
+export STARVEJIT_REPORTS=0
+python3 tools/dst_build/cli.py generate --all
+make dst && make dst-win64
+python3 tools/dst_build/cli.py matrix --dst-dir "$BINARIES" --json /tmp/dst-matrix.json
+```
+
+For release artifacts, pass `--so /path/to/libstarvejit_dst.so --dll /path/to/dbghelp.dll`. The release and Workshop packagers both run `check-runtime` to compare the startup labels embedded in the selected binaries against the release list. This catches a stale `pgo_out` even if its StarveJIT version is current. Rebuild it before packaging. A successful static report still requires a gameplay run.
+
+## Step 4. Exercise every server profile
+
+Prepare a separate directory `$SERVERS/<build>/` per complete game installation, including its original `version.txt`, `bin64/` and `data/databundles/scripts.zip`. Use a fresh output directory. Run the following on each supported OS.
+
+```bash
+python3 tests/dst_gameplay/parity/run.py --dst-dir "$SERVERS" --matrix /tmp/dst-parity-results
+```
+
+The [parity checks](../tests/dst_gameplay/README.md) compare each build with its own stock server and reload both worlds from disposable saves. Pass `--libs /path/to/pgo_out` on Linux to check a staged PGO build. For training, repeat `--dst-bin "$SERVERS/<build>/bin64"` for each enabled version when invoking `tools/release/build_pgo.sh`. Each run uses an isolated world. Use `--storage` to opt into a copy of a custom training cluster.
+
+## Step 5. Review release metadata
+
+Generation updates C selectors, the Windows diagnostic, the Workshop companion and supported-version headings in every translation. Release packaging reads the enabled list directly. Update the release notes, user documentation, issue template and any version-specific behavior manually. `workshop/modinfo.lua` owns the StarveJIT version.
+
+Run `python3 tools/check_repo_invariants.py` to check for version and encoding mismatches.
 
 ---
 
@@ -91,12 +69,14 @@ Run builds **sequentially** (never run `make dst` and `make dst-win64` concurren
 
 1. **Automated suites:**
    ```bash
-   make test-invariants
+   make test-invariants test-dst-tools
    make dst && make test && make diff-test && make test-upstream && make test-dst-opt
    make dst-win64 && make verify-rvas
+   python3 tests/dst/win64_engine_matrix.py build
    make test-reporter
    ```
-2. **Native Win11 Pro VM checks:**
+2. **Native Win11 Pro VM checks**
+   - Transfer the `build/ci-win64` test binaries to the same checkout on Windows. Run `python tests/dst/win64_engine_matrix.py run` to exercise both roles of every supported build.
    - Run `tests/c_api/dst_win64/test_win64_seh_av.c`, `tests/c_api/dst_win64/test_dst_opt_win64_client.c`, `tests/c_api/dst_win64/test_dst_opt_win64_server.c`, `tests/dst/test_win64_setup.ps1`, and `tests/reporter/test_reporter.py` (loopback `127.0.0.1` only).
 3. **Live DST E2E (`STARVEJIT_REPORTS=0`):**
    - Confirm **0 skipped hooks** in both `starvejit_dst.log` (Client & Win64 Server) and Linux `server_log.txt`.

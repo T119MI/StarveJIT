@@ -30,10 +30,11 @@
 #include "sj_telemetry.h"
 
 #ifndef SJ_ENGINE_VERSION
-#define SJ_ENGINE_VERSION "1.2.7"
+#define SJ_ENGINE_VERSION "1.2.8"
 #endif
 
 #include "../opt/sj_dst_opt_linux.h"
+#include "../builds/active_meta.inc"
 #include "sj_linux_crash.h"
 static char g_sj_telem_path[PATH_MAX] = {0};
 static int g_sj_session_log_fd = -1;
@@ -157,7 +158,7 @@ static void sj_telemetry_init_linux(int jit, int own_alloc, int auto_gc,
   sj_telemetry_copy_str(g_sj_telem->engine_version,
                         sizeof(g_sj_telem->engine_version), SJ_ENGINE_VERSION);
   sj_telemetry_copy_str(g_sj_telem->dst_build,
-                        sizeof(g_sj_telem->dst_build), "765779");
+                        sizeof(g_sj_telem->dst_build), SJ_DST_TARGET_BUILD_STR);
   sj_telemetry_copy_str(g_sj_telem->active_patches,
                         sizeof(g_sj_telem->active_patches), patches);
   if (tramp_base && tramp_size)
@@ -204,7 +205,7 @@ static FILE *sj_report_log_linux(void)
     snprintf(g_sj_telem->starvejit_log_path, sizeof(g_sj_telem->starvejit_log_path),
              "/proc/self/fd/%d", fileno(log));
   }
-  fprintf(log, "[StarveJIT pid=%ld] Engine opts (Linux Server 765779): %s\n", (long)getpid(), summary);
+  fprintf(log, "[StarveJIT pid=%ld] Engine opts (Linux Server " SJ_DST_TARGET_BUILD_STR "): %s\n", (long)getpid(), summary);
   if (path && *path) { fclose(log); return NULL; }
   fflush(log);
   return log;

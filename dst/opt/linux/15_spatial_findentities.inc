@@ -2,6 +2,16 @@
 ** Opt 17: Zero-Copy SpatialHash Cell Iteration + Sim::FindEntities rawgeti
 ** ========================================================================= */
 
+#include "../sj_dst_find_order.h"
+
+SJ_OPT_API void sj_find_ent_sort_items(SjFindEntItem *items, size_t n)
+{
+  if (g_opt_findents_v4_r30)
+    sj_fe_order(items, n);
+  else if (items && n > 1)
+    sj_find_ent_stock_sort(items, n);
+}
+
 /* Exact lower_bound on (cx, cz) matching 0x1b5f80 (used by Opt 17, 44, 60A, 60C). */
 SJ_OPT_API const SjSpatialCell *sj_spatial_lower_bound(const SjSpatialCell *begin,
                                                        const SjSpatialCell *end,
@@ -182,9 +192,15 @@ static int install_opt_find_entities(void)
     static const uint8_t p_sfe_create[16] = {
       0x48,0x8b,0x74,0x24,0x38,0x31,0xd2,0x48,0x89,0xef,0x48,0x2b,0x74,0x24,0x30,0x41
     };
+#if SJ_DST_TARGET_BUILD_NUM >= 768513
+    static const uint8_t p_sfe_after[12] = {
+      0x48,0x89,0xef,0x44,0x89,0xe6,0xe8,0xf3,0x03,0x25,0x00,0x48
+    };
+#else
     static const uint8_t p_sfe_after[12] = {
       0x48,0x89,0xef,0x44,0x89,0xe6,0xe8,0x83,0x18,0x25,0x00,0x48
     };
+#endif
     if (opt_verify_bytes(DST_OFF_SIM_FIND_ENT_CREATE, p_sfe_create, sizeof(p_sfe_create), "sim_find_ent_create") &&
         opt_verify_bytes(DST_OFF_SIM_FIND_ENT_AFTER, p_sfe_after, sizeof(p_sfe_after), "sim_find_ent_after")) {
       uint8_t *stub = opt_tramp_alloc(48);
@@ -307,155 +323,6 @@ SJ_OPT_API int sj_find_ent_match_tags_u32(const uint32_t *etags, uint32_t ecnt,
     }
   }
   return 1;
-}
-
-static int sj_find_ent_item_qcmp(const void *pa, const void *pb)
-{
-  const SjFindEntItem *a = (const SjFindEntItem *)pa;
-  const SjFindEntItem *b = (const SjFindEntItem *)pb;
-  if (a->dist2 < b->dist2) return -1;
-  if (a->dist2 > b->dist2) return 1;
-  return 0;
-}
-
-static void sj_find_ent_insertion_sort(SjFindEntItem *a, size_t n)
-{
-  size_t i;
-  for (i = 1u; i < n; i++) {
-    SjFindEntItem key = a[i];
-    size_t j = i;
-    while (j > 0 && key.dist2 < a[j - 1u].dist2) {
-      a[j] = a[j - 1u];
-      j--;
-    }
-    a[j] = key;
-  }
-}
-
-static void sj_find_ent_qsort_rec(SjFindEntItem *a, size_t n, int depth)
-{
-  while (n > 20u) {
-    size_t mid, i, j;
-    float pivot;
-    SjFindEntItem tmp;
-    if (depth <= 0) {
-      qsort(a, n, sizeof(SjFindEntItem), sj_find_ent_item_qcmp);
-      return;
-    }
-    depth--;
-    mid = n >> 1;
-    if (a[mid].dist2 < a[0].dist2) { tmp = a[0]; a[0] = a[mid]; a[mid] = tmp; }
-    if (a[n - 1u].dist2 < a[0].dist2) { tmp = a[0]; a[0] = a[n - 1u]; a[n - 1u] = tmp; }
-    if (a[n - 1u].dist2 < a[mid].dist2) { tmp = a[mid]; a[mid] = a[n - 1u]; a[n - 1u] = tmp; }
-    pivot = a[mid].dist2;
-    i = 0;
-    j = n - 1u;
-    for (;;) {
-      while (a[i].dist2 < pivot) i++;
-      while (pivot < a[j].dist2) j--;
-      if (i >= j) break;
-      tmp = a[i]; a[i] = a[j]; a[j] = tmp;
-      i++;
-      j--;
-    }
-    if (j + 1u < n - (j + 1u)) {
-      sj_find_ent_qsort_rec(a, j + 1u, depth);
-      a += j + 1u;
-      n -= j + 1u;
-    } else {
-      sj_find_ent_qsort_rec(a + j + 1u, n - (j + 1u), depth);
-      n = j + 1u;
-    }
-  }
-  if (n > 1u)
-    sj_find_ent_insertion_sort(a, n);
-}
-
-/* Opt 73B: 4-pass 8-bit LSD radix sort with automatic trivial-byte pass-skip
-   (effectively 2-3 passes on typical FindEntities dist2 ranges). Stable and
-   bit-exact to IEEE-754 float <= ordering for all non-negative dist2 >= 0.0f. */
-SJ_OPT_API void sj_find_ent_radix_sort_r30(SjFindEntItem *items, size_t n)
-{
-  uint32_t cnt[4][256];
-  /* Sorting is a leaf operation: no Lua or host callbacks while borrowed.
-     Keep this separate from query results, which survive Lua allocation. */
-  static _Thread_local SjFindEntItem radix_tmp[2048];
-  SjFindEntItem *tmp = radix_tmp;
-  SjFindEntItem *src = items;
-  SjFindEntItem *dst;
-  int heap_tmp = 0;
-  size_t i;
-  int p;
-
-  if (!items || n <= 1u)
-    return;
-  if (n > sizeof(radix_tmp) / sizeof(radix_tmp[0])) {
-    tmp = (SjFindEntItem *)malloc(n * sizeof(SjFindEntItem));
-    if (!tmp) {
-      sj_find_ent_qsort_rec(items, n, 32);
-      return;
-    }
-    heap_tmp = 1;
-  }
-
-  memset(cnt, 0, sizeof(cnt));
-  for (i = 0u; i < n; i++) {
-    uint32_t k;
-    memcpy(&k, &items[i].dist2, sizeof(k));
-    if (k == 0x80000000u) k = 0u; /* normalize -0.0f -> +0.0f */
-    cnt[0][k & 0xffu]++;
-    cnt[1][(k >> 8) & 0xffu]++;
-    cnt[2][(k >> 16) & 0xffu]++;
-    cnt[3][(k >> 24) & 0xffu]++;
-  }
-
-  dst = tmp;
-  for (p = 0; p < 4; p++) {
-    uint32_t *c = cnt[p];
-    uint32_t sum = 0u;
-    int b, skip = 0;
-    for (b = 0; b < 256; b++) {
-      uint32_t v = c[b];
-      if (v == (uint32_t)n) { skip = 1; break; }
-      c[b] = sum;
-      sum += v;
-    }
-    if (skip) continue;
-    {
-      unsigned shift = (unsigned)(p * 8);
-      for (i = 0u; i < n; i++) {
-        uint32_t k;
-        memcpy(&k, &src[i].dist2, sizeof(k));
-        if (k == 0x80000000u) k = 0u;
-        dst[c[(k >> shift) & 0xffu]++] = src[i];
-      }
-      {
-        SjFindEntItem *sw = src;
-        src = dst;
-        dst = sw;
-      }
-    }
-  }
-
-  if (src != items)
-    memcpy(items, src, n * sizeof(SjFindEntItem));
-  if (heap_tmp)
-    free(tmp);
-}
-
-SJ_OPT_API void sj_find_ent_sort_items(SjFindEntItem *items, size_t n)
-{
-  if (!items || n <= 1u)
-    return;
-  if (n <= 24u) {
-    sj_find_ent_insertion_sort(items, n);
-    return;
-  }
-  if (g_opt_findents_v4_r30 && n >= 48u) {
-    sj_find_ent_radix_sort_r30(items, n);
-    return;
-  }
-  sj_find_ent_qsort_rec(items, n, 32);
 }
 
 /* Opt 61D-2: Inline SSE2 tag search shared by sj_find_ent_match_tags_u32 & scan loop. */
@@ -2464,14 +2331,14 @@ static int install_opt_bullet_v5(void) { return 0; }
 SJ_OPT_API int sj_phys_should_be_active(const uint8_t *phys)
 {
   const uint8_t *ent;
-  if (phys[0xa4] == 0)
+  if (phys[SJ_PHYS_LIN_OFF_ACTIVE] == 0)
     return 0;
-  ent = *(const uint8_t *const *)(phys + 0x18);
+  ent = *(const uint8_t *const *)(phys + SJ_PHYS_LIN_OFF_OWNER_ENT);
   if (!ent)
     return 0;
-  if (*(const uint16_t *)(phys + 0xa6) == 0 &&
+  if (*(const uint16_t *)(phys + SJ_PHYS_LIN_OFF_WAKE_CNT) == 0 &&
       ent[0x1ac] != 0 &&
-      phys[0xa5] == 0)
+      phys[SJ_PHYS_LIN_OFF_KEEP_ON_SLEEP] == 0)
     return 0;
   if (*(void *const *)(ent + 0x88) != NULL)
     return 0;
@@ -2480,7 +2347,7 @@ SJ_OPT_API int sj_phys_should_be_active(const uint8_t *phys)
 
 SJ_OPT_API int sj_phys_should_be_in_world(const uint8_t *phys)
 {
-  const uint8_t *body = *(const uint8_t *const *)(phys + 0x78);
+  const uint8_t *body = *(const uint8_t *const *)(phys + SJ_PHYS_LIN_OFF_BODY);
   if (!body)
     return 0;
   if (*(void *const *)(body + 0xc0) != NULL)
@@ -2491,7 +2358,7 @@ SJ_OPT_API int sj_phys_should_be_in_world(const uint8_t *phys)
 static void sj_phys_add_to_world_hook(void *comp)
 {
   const uint8_t *p = (const uint8_t *)comp;
-  const uint8_t *body = *(const uint8_t *const *)(p + 0x78);
+  const uint8_t *body = *(const uint8_t *const *)(p + SJ_PHYS_LIN_OFF_BODY);
   if (!body || *(void *const *)(body + 0xc0) != NULL)
     return;
   if (g_phys_flushing) {
@@ -2504,14 +2371,18 @@ static void sj_phys_add_to_world_hook(void *comp)
 
 static void sj_phys_rem_from_world_hook(void *comp)
 {
-  sj_phys_defer_remove(&g_phys_defer, comp);
+  /* SetShape replaces the body in-place on this component. Preserve its
+     deferred registration across the replacement, just as the engine
+     preserves the old body's registration in r13b (0x12a292). */
+  if ((uintptr_t)__builtin_return_address(0) != g_opt_pie + DST_OFF_SETSHAPE_REMOVE_CALL + 5u)
+    sj_phys_defer_remove(&g_phys_defer, comp);
   g_orig_phys_rem_from_world(comp);
 }
 
 #ifndef STARVEJIT_OPT_UNIT_TEST
 static int sj_phys_is_in_world_now(const uint8_t *comp)
 {
-  const uint8_t *body = *(const uint8_t *const *)(comp + 0x78);
+  const uint8_t *body = *(const uint8_t *const *)(comp + SJ_PHYS_LIN_OFF_BODY);
   if (!body)
     return 0;
   if (*(void *const *)(body + 0xc0) != NULL)
@@ -2523,13 +2394,25 @@ static int sj_phys_is_in_world_now(const uint8_t *comp)
 static void sj_phys_update_active_hook(void *comp, uint8_t notify_lua)
 {
   const uint8_t *p = (const uint8_t *)comp;
-  const uint8_t *body = *(const uint8_t *const *)(p + 0x78);
+  const uint8_t *body = *(const uint8_t *const *)(p + SJ_PHYS_LIN_OFF_BODY);
   int in_bullet, in_defer, want;
 
   if (!body) return;
   in_bullet = (*(void *const *)(body + 0xc0) != NULL);
   in_defer  = sj_phys_defer_contains(&g_phys_defer, comp);
   want      = sj_phys_should_be_active(p);
+
+  if (in_defer && (uintptr_t)__builtin_return_address(0) ==
+                      g_opt_pie + DST_OFF_SETSHAPE_UPDATE_CALL + 5u) {
+    /* The new body still needs activation. AddToWorld coalesces the
+       existing queue entry. A callback must observe the replacement. */
+    if (!want) {
+      sj_phys_defer_remove(&g_phys_defer, comp);
+      return;
+    }
+    in_defer = 0;
+    notify_lua = 1;
+  }
 
   if (want) {
     uint8_t wake_notify;
@@ -2871,9 +2754,15 @@ static void sj_phys_world_update_hook(void *world, float dt)
 
 static int ensure_phys_world_update_hooked(void)
 {
+#if SJ_DST_TARGET_BUILD_NUM >= 768513
+  static const uint8_t p_wupd[16] = {
+    0xf3,0x0f,0x1e,0xfa,0x53,0x48,0x83,0xec,0x10,0x0f,0x2f,0x05,0xe4,0x0d,0x28,0x00
+  };
+#else
   static const uint8_t p_wupd[16] = {
     0xf3,0x0f,0x1e,0xfa,0x53,0x48,0x83,0xec,0x10,0x0f,0x2f,0x05,0x44,0x26,0x28,0x00
   };
+#endif
   void *o_wupd = NULL;
   if (g_phys_world_upd_hooked)
     return 1;
@@ -2890,19 +2779,39 @@ static int ensure_phys_world_update_hooked(void)
 
 static int install_opt_phys_defer(void)
 {
+#if SJ_PHYS_LIN_OFF_BODY >= 0x80u
   static const uint8_t p_add[16] = {
-    0xf3,0x0f,0x1e,0xfa,0x48,0x8b,0x77,0x78,0x48,0x85,0xf6,0x74,0x0a,0x48,0x83,0xbe
+    0xf3,0x0f,0x1e,0xfa,0x48,0x8b,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x00,0x00,0x00,0x48,0x85,0xf6,0x74,0x0a
   };
   static const uint8_t p_rem[16] = {
-    0xf3,0x0f,0x1e,0xfa,0x48,0x8b,0x77,0x78,0x48,0x85,0xf6,0x74,0x4b,0x48,0x83,0xbe
+    0xf3,0x0f,0x1e,0xfa,0x48,0x8b,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x00,0x00,0x00,0x48,0x85,0xf6,0x74,0x50
+  };
+  static const uint8_t p_upd[16] = {
+    0xf3,0x0f,0x1e,0xfa,0x55,0x53,0x48,0x89,0xfb,0x48,0x83,0xec,0x08,0x48,0x8b,0xbf
+  };
+#else
+  static const uint8_t p_add[16] = {
+    0xf3,0x0f,0x1e,0xfa,0x48,0x8b,0x77,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x48,0x85,0xf6,0x74,0x0a,0x48,0x83,0xbe
+  };
+  static const uint8_t p_rem[16] = {
+    0xf3,0x0f,0x1e,0xfa,0x48,0x8b,0x77,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x48,0x85,0xf6,0x74,0x4b,0x48,0x83,0xbe
   };
   static const uint8_t p_upd[16] = {
     0xf3,0x0f,0x1e,0xfa,0x55,0x53,0x48,0x89,0xfb,0x48,0x83,0xec,0x08,0x48,0x8b,0x7f
   };
+#endif
+  static const uint8_t p_shape_remove[5] = {
+    0xe8, SJ_REL32_BYTES(DST_OFF_PHYS_REM_FROM_WORLD, DST_OFF_SETSHAPE_REMOVE_CALL + 5UL)
+  };
+  static const uint8_t p_shape_update[5] = {
+    0xe8, SJ_REL32_BYTES(DST_OFF_PHYS_UPDATE_ACTIVE, DST_OFF_SETSHAPE_UPDATE_CALL + 5UL)
+  };
   void *o_add = NULL, *o_rem = NULL, *o_upd = NULL;
   void *o_d0 = NULL, *o_d1 = NULL;
 
-  if (!opt_verify_bytes(DST_OFF_PHYS_ADD_TO_WORLD, p_add, sizeof(p_add), "phys_add_world") ||
+  if (!opt_verify_bytes(DST_OFF_SETSHAPE_REMOVE_CALL, p_shape_remove, sizeof(p_shape_remove), "shape_remove") ||
+      !opt_verify_bytes(DST_OFF_SETSHAPE_UPDATE_CALL, p_shape_update, sizeof(p_shape_update), "shape_update") ||
+      !opt_verify_bytes(DST_OFF_PHYS_ADD_TO_WORLD, p_add, sizeof(p_add), "phys_add_world") ||
       !opt_verify_bytes(DST_OFF_PHYS_REM_FROM_WORLD, p_rem, sizeof(p_rem), "phys_rem_world") ||
       !opt_verify_bytes(DST_OFF_PHYS_UPDATE_ACTIVE, p_upd, sizeof(p_upd), "phys_upd_active") ||
       !opt_verify_vtable_slot(DST_OFF_PHYS_VTBL + 0x00, DST_OFF_PHYS_DTOR, "phys_dtor") ||

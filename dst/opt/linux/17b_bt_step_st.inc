@@ -202,7 +202,33 @@ static int install_opt_phys_setshape_fast(void)
        mov rdi, [rbp+0x88]; mov rax, [rdi]; call [rax+0x40];
        mov rdi, [rbp+0x78]; movss xmm0, [rsp+0x4]; mov rsi, r12; call 0x36ebe0;
        mov rdi, [rbp+0x78]; call 0x36ed70 */
-  static const uint8_t p_dup40[40] = {
+#if SJ_DST_LINUX_PHYS_SETSHAPE_DUP_LEN == 46u
+  static const uint8_t p_dup_setshape[46] = {
+    0x48,0x8b,0xbd,(uint8_t)SJ_PHYS_LIN_OFF_SHAPE,0x00,0x00,0x00,
+    0x48,0x8b,0x07,
+    0xff,0x50,0x40,
+    0xf3,0x0f,0x10,0x44,0x24,0x04,
+    0x48,0x8b,0xbd,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x00,0x00,0x00,
+    0x4c,0x89,0xe6,
+    0xe8,0xd1,0x42,0x24,0x00,
+    0x48,0x8b,0xbd,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x00,0x00,0x00,
+    0xe8,0x55,0x44,0x24,0x00
+  };
+  static const uint8_t r_flags_setshape[46] = {
+    0x48,0x8b,0xbd,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x00,0x00,0x00,
+    0x8b,0x87,0xe0,0x00,0x00,0x00,
+    0x83,0xe0,0xfe,
+    0x66,0x0f,0xef,0xc9,
+    0xf3,0x0f,0x10,0x44,0x24,0x04,
+    0x0f,0x2e,0xc1,
+    0x7a,0x05,
+    0x75,0x03,
+    0x83,0xc8,0x01,
+    0x89,0x87,0xe0,0x00,0x00,0x00,
+    0x90,0x90,0x90,0x90
+  };
+#else
+  static const uint8_t p_dup_setshape[40] = {
     0x48,0x8b,0xbd,0x88,0x00,0x00,0x00,
     0x48,0x8b,0x07,
     0xff,0x50,0x40,
@@ -213,20 +239,7 @@ static int install_opt_phys_setshape_fast(void)
     0x48,0x8b,0x7d,0x78,
     0xe8,0x4d,0x47,0x24,0x00
   };
-  /* Exact 39B + 1 NOP inline replacement updating only CF_STATIC_OBJECT (bit 0)
-     of rb->m_collisionFlags ([rb+0xe0]) identically to 0x36ebe0:
-       mov    rdi, [rbp+0x78]           (4B)
-       mov    eax, [rdi+0xe0]           (6B)
-       and    eax, -2                   (3B)
-       pxor   xmm1, xmm1                (4B)
-       movss  xmm0, [rsp+0x4]           (6B)
-       ucomiss xmm0, xmm1               (3B)
-       jp     +5                        (2B)
-       jne    +3                        (2B)
-       or     eax, 1                    (3B)
-       mov    [rdi+0xe0], eax           (6B)
-       nop                              (1B) */
-  static const uint8_t r_flags40[40] = {
+  static const uint8_t r_flags_setshape[40] = {
     0x48,0x8b,0x7d,0x78,
     0x8b,0x87,0xe0,0x00,0x00,0x00,
     0x83,0xe0,0xfe,
@@ -239,11 +252,12 @@ static int install_opt_phys_setshape_fast(void)
     0x89,0x87,0xe0,0x00,0x00,0x00,
     0x90
   };
+#endif
   int ok = 0;
   void *old_fn = NULL;
 
-  if (opt_patch_code_bytes(DST_OFF_PHYS_SETSHAPE_DUP_SITE, p_dup40, sizeof(p_dup40),
-                           r_flags40, sizeof(r_flags40), "phys_setshape_dedup_68c"))
+  if (opt_patch_code_bytes(DST_OFF_PHYS_SETSHAPE_DUP_SITE, p_dup_setshape, sizeof(p_dup_setshape),
+                           r_flags_setshape, sizeof(r_flags_setshape), "phys_setshape_dedup_68c"))
     ok |= 1;
 
   /* 68C-2: Patch btCompoundShape::calculateLocalInertia vtable slot (+0x40). */
@@ -731,145 +745,74 @@ static int install_opt_setparent_noop_skip(void)
   return ok;
 }
 
-static int install_opt_wake_pace(int budget)
+/* Both SetSleeping branches start by loading the Lua callback name.
+   A proven no-op returns via the stock epilogue. Otherwise resume at the
+   shared lua_getfield tail with the original name and entity. */
+static int install_sleep_transition(uintptr_t site, const uint8_t *pattern, size_t size,
+                                    int stolen, uintptr_t probe, uintptr_t name,
+                                    const char *label)
+{
+  uint8_t *stub = opt_tramp_alloc(48);
+  intptr_t ret, tail;
+  int32_t rret, rtail;
+  if (!stub) return 0;
+  ret = (intptr_t)((g_opt_pie + DST_OFF_ENT_SETSLEEP_RET) - (uintptr_t)(stub + 23));
+  tail = (intptr_t)((g_opt_pie + DST_OFF_ENT_LUA_CALL_TAIL) - (uintptr_t)(stub + 38));
+  if (ret < INT32_MIN || ret > INT32_MAX || tail < INT32_MIN || tail > INT32_MAX)
+    return 0;
+  rret = (int32_t)ret;
+  rtail = (int32_t)tail;
+  memcpy(stub, (const uint8_t[]){0x48,0x89,0xdf,0x48,0xb8}, 5); /* mov rdi,rbx; movabs rax,probe */
+  memcpy(stub + 5, &probe, sizeof(probe));
+  memcpy(stub + 13, (const uint8_t[]){0xff,0xd0,0x85,0xc0,0x0f,0x85}, 6); /* call rax; test eax,eax; jnz */
+  memcpy(stub + 19, &rret, sizeof(rret));
+  stub[23] = 0x48; stub[24] = 0xba; /* movabs rdx,name */
+  memcpy(stub + 25, &name, sizeof(name));
+  stub[33] = 0xe9;
+  memcpy(stub + 34, &rtail, sizeof(rtail));
+  return opt_patch_mid_jmp(site, pattern, size, stub, stolen, label);
+}
+
+static int install_opt_wake_hooks(int with_sleep)
 {
   /* 0x1aa6e9: pop rbx; pop rbp; pop r12; ret (5B) */
   static const uint8_t p_ret[5] = {
     0x5b,0x5d,0x41,0x5c,0xc3
   };
-  /* 0x1aa750: lea rdx, [rip+0x29e6f9] ("OnEntitySleep"); jmp 0x1aa78e (9B) */
   static const uint8_t p_sleep[9] = {
-    0x48,0x8d,0x15,0xf9,0xe6,0x29,0x00, 0xeb,0x35
+    0x48,0x8d,0x15, SJ_REL32_BYTES(DST_OFF_STR_ON_ENTITY_SLEEP, DST_OFF_ENT_SLEEP_BRANCH + 7UL), 0xeb,0x35
   };
-  /* 0x1aa787: lea rdx, [rip+0x29e6d0] ("OnEntityWake"); ...; call lua_getfield (31B) */
+#if SJ_DST_TARGET_BUILD_NUM >= 768513
   static const uint8_t p_wake[31] = {
-    0x48,0x8d,0x15,0xd0,0xe6,0x29,0x00,
+    0x48,0x8d,0x15, SJ_REL32_BYTES(DST_OFF_STR_ON_ENTITY_WAKE, DST_OFF_ENT_WAKE_BRANCH + 7UL),
+    0x48,0x8b,0x83,0xc8,0x00,0x00,0x00,
+    0xbe,0xee,0xd8,0xff,0xff,
+    0x48,0x8b,0xb8,0xd8,0x00,0x00,0x00,
+    0xe8,0x9a,0x55,0x27,0x00
+  };
+#else
+  static const uint8_t p_wake[31] = {
+    0x48,0x8d,0x15, SJ_REL32_BYTES(DST_OFF_STR_ON_ENTITY_WAKE, DST_OFF_ENT_WAKE_BRANCH + 7UL),
     0x48,0x8b,0x83,0xc8,0x00,0x00,0x00,
     0xbe,0xee,0xd8,0xff,0xff,
     0x48,0x8b,0xb8,0xd8,0x00,0x00,0x00,
     0xe8,0x7a,0x64,0x27,0x00
   };
-  /* 0x1b7300: endbr64; push r15 (2B); mov ecx, 0x151 (5B) -> 7B stolen after endbr64 */
-  static const uint8_t p_wall[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57, 0xb9,0x51,0x01,0x00,0x00, 0x48,0x8d,0x15,0x8e,0x21
-  };
-  static const uint8_t p_clear[12] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54
-  };
-  static const char *const k_exempt[6] = {
-    "player", "CLASSIFIED", "FX", "INLIMBO", "NOCLICK", "world"
-  };
-  uint8_t *st_sleep, *st_wake;
-  uintptr_t fn_sleep  = (uintptr_t)sj_on_entity_sleep_intercept;
-  uintptr_t fn_wake   = (uintptr_t)sj_on_entity_wake_intercept;
-  uintptr_t str_sleep = g_opt_pie + DST_OFF_STR_ON_ENTITY_SLEEP;
-  uintptr_t str_wake  = g_opt_pie + DST_OFF_STR_ON_ENTITY_WAKE;
-  intptr_t rel_sleep_tail, rel_wake_ret, rel_wake_tail;
-  int32_t r32_sleep_tail, r32_wake_ret, r32_wake_tail;
-  void *orig_wall = NULL;
-  int i;
-
-  if (budget <= 0) return 0;
-
-  /* Verify all target sites before patching anything. */
+#endif
   if (!opt_verify_bytes(DST_OFF_ENT_SETSLEEP_RET, p_ret, sizeof(p_ret), "ent_setsleep_ret") ||
-      !opt_verify_bytes(DST_OFF_ENT_SLEEP_BRANCH, p_sleep, sizeof(p_sleep), "ent_sleep_branch") ||
-      !opt_verify_bytes(DST_OFF_ENT_WAKE_BRANCH, p_wake, sizeof(p_wake), "ent_wake_branch") ||
-      !opt_verify_bytes(DST_OFF_EM_WALL_UPDATE, p_wall, sizeof(p_wall), "em_wall_update") ||
-      (!g_em_clear_hooked &&
-       !opt_verify_bytes(DST_OFF_EM_CLEAR, p_clear, sizeof(p_clear), "em_clear")))
+      !opt_verify_bytes(DST_OFF_ENT_WAKE_BRANCH, p_wake, sizeof(p_wake), "ent_wake_branch"))
     return 0;
-  if (!g_em_dtor_hooked &&
-      (!opt_verify_vtable_slot(DST_OFF_EM_VTBL + 0x00, DST_OFF_EM_DTOR, "em_dtor") ||
-       !opt_verify_vtable_slot(DST_OFF_EM_VTBL + 0x08, DST_OFF_EM_DEL_DTOR, "em_del_dtor")))
-    return 0;
-
-  st_sleep = opt_tramp_alloc(48);
-  st_wake  = opt_tramp_alloc(48);
-  if (!st_sleep || !st_wake)
-    return 0;
-
-  /* Sleep-cancel + Opt 54A no-op skip stub (38 bytes):
-       mov rdi, rbx
-       movabs rax, sj_on_entity_sleep_intercept
-       call rax
-       test eax, eax
-       jnz 0x1aa6e9 (pop rbx; pop rbp; pop r12; ret)
-       movabs rdx, g_opt_pie + 0x448e50 ("OnEntitySleep")
-       jmp 0x1aa78e */
-  {
-    intptr_t rel_sleep_ret = (intptr_t)((g_opt_pie + DST_OFF_ENT_SETSLEEP_RET) - (uintptr_t)(st_sleep + 23));
-    int32_t r32_sleep_ret;
-    rel_sleep_tail = (intptr_t)((g_opt_pie + DST_OFF_ENT_LUA_CALL_TAIL) - (uintptr_t)(st_sleep + 38));
-    /* Wake-pace stub (38 bytes):
-         mov rdi, rbx
-         movabs rax, sj_on_entity_wake_intercept
-         call rax
-         test eax, eax
-         jnz 0x1aa6e9 (pop rbx; pop rbp; pop r12; ret)
-         movabs rdx, g_opt_pie + 0x448e5e ("OnEntityWake")
-         jmp 0x1aa78e */
-    rel_wake_ret  = (intptr_t)((g_opt_pie + DST_OFF_ENT_SETSLEEP_RET)  - (uintptr_t)(st_wake + 23));
-    rel_wake_tail = (intptr_t)((g_opt_pie + DST_OFF_ENT_LUA_CALL_TAIL) - (uintptr_t)(st_wake + 38));
-    if (rel_sleep_ret  < INT32_MIN || rel_sleep_ret  > INT32_MAX ||
-        rel_sleep_tail < INT32_MIN || rel_sleep_tail > INT32_MAX ||
-        rel_wake_ret   < INT32_MIN || rel_wake_ret   > INT32_MAX ||
-        rel_wake_tail  < INT32_MIN || rel_wake_tail  > INT32_MAX)
-      return 0;
-    r32_sleep_ret  = (int32_t)rel_sleep_ret;
-    r32_sleep_tail = (int32_t)rel_sleep_tail;
-    r32_wake_ret   = (int32_t)rel_wake_ret;
-    r32_wake_tail  = (int32_t)rel_wake_tail;
-
-    memset(st_sleep, 0x90, 48);
-    st_sleep[0]  = 0x48; st_sleep[1]  = 0x89; st_sleep[2]  = 0xdf;
-    st_sleep[3]  = 0x48; st_sleep[4]  = 0xb8;
-    memcpy(st_sleep + 5, &fn_sleep, sizeof(fn_sleep));
-    st_sleep[13] = 0xff; st_sleep[14] = 0xd0;
-    st_sleep[15] = 0x85; st_sleep[16] = 0xc0;
-    st_sleep[17] = 0x0f; st_sleep[18] = 0x85;
-    memcpy(st_sleep + 19, &r32_sleep_ret, sizeof(r32_sleep_ret));
-    st_sleep[23] = 0x48; st_sleep[24] = 0xba;
-    memcpy(st_sleep + 25, &str_sleep, sizeof(str_sleep));
-    st_sleep[33] = 0xe9;
-    memcpy(st_sleep + 34, &r32_sleep_tail, sizeof(r32_sleep_tail));
-  }
-
-  memset(st_wake, 0x90, 48);
-  st_wake[0]  = 0x48; st_wake[1]  = 0x89; st_wake[2]  = 0xdf;
-  st_wake[3]  = 0x48; st_wake[4]  = 0xb8;
-  memcpy(st_wake + 5, &fn_wake, sizeof(fn_wake));
-  st_wake[13] = 0xff; st_wake[14] = 0xd0;
-  st_wake[15] = 0x85; st_wake[16] = 0xc0;
-  st_wake[17] = 0x0f; st_wake[18] = 0x85;
-  memcpy(st_wake + 19, &r32_wake_ret, sizeof(r32_wake_ret));
-  st_wake[23] = 0x48; st_wake[24] = 0xba;
-  memcpy(st_wake + 25, &str_wake, sizeof(str_wake));
-  st_wake[33] = 0xe9;
-  memcpy(st_wake + 34, &r32_wake_tail, sizeof(r32_wake_tail));
-
-  for (i = 0; i < 6; i++)
-    g_wake_exempt_hashes[i] = sj_dst_string_hash(k_exempt[i], strlen(k_exempt[i]));
-
-  sj_wake_fifo_init(&g_wake_fifo, budget);
-
-  if (!ensure_em_dtor_hooked() ||
-      !ensure_em_clear_hooked() ||
-      !opt_install_callorig(DST_OFF_EM_WALL_UPDATE, p_wall, 7,
-                            (void *)sj_em_wall_update_hook, &orig_wall,
-                            "em_wall_update") ||
-      !opt_patch_mid_jmp(DST_OFF_ENT_SLEEP_BRANCH, p_sleep, sizeof(p_sleep),
-                         st_sleep, 9, "ent_sleep_cancel") ||
-      !opt_patch_mid_jmp(DST_OFF_ENT_WAKE_BRANCH, p_wake, sizeof(p_wake),
-                         st_wake, 7, "ent_wake_pace")) {
-    g_wake_fifo.active = 0;
-    return 0;
-  }
-
-  g_orig_em_wall_update = (em_wall_update_fn)orig_wall;
-  g_wake_branch_hooked = 1;
-  g_sleep_branch_hooked = 1;
-  return 1;
+  g_wake_branch_hooked = install_sleep_transition(
+      DST_OFF_ENT_WAKE_BRANCH, p_wake, sizeof(p_wake), 7,
+      (uintptr_t)sj_on_entity_wake_intercept, g_opt_pie + DST_OFF_STR_ON_ENTITY_WAKE,
+      "ent_wake_skip");
+  if (with_sleep && g_wake_branch_hooked &&
+      opt_verify_bytes(DST_OFF_ENT_SLEEP_BRANCH, p_sleep, sizeof(p_sleep), "ent_sleep_branch"))
+    g_sleep_branch_hooked = install_sleep_transition(
+        DST_OFF_ENT_SLEEP_BRANCH, p_sleep, sizeof(p_sleep), 9,
+        (uintptr_t)sj_on_entity_sleep_intercept, g_opt_pie + DST_OFF_STR_ON_ENTITY_SLEEP,
+        "ent_sleep_skip");
+  return g_wake_branch_hooked;
 }
 
 /* =========================================================================
@@ -1151,6 +1094,24 @@ static void sj_bt_manifold_array_push(void *manifoldArray, void *m)
   *(int *)(arr + 0x04) = sz + 1;
 }
 
+static inline void sj_bt_refresh_owned(const uint8_t *algo, const uint8_t *w0,
+                                       const uint8_t *w1)
+{
+  typedef void (*refresh_fn)(void *manifold, const void *trA, const void *trB);
+  void *m = *(void *const *)(algo + 0x38);
+  if (algo[0x40] != 0 && *(const int *)((const uint8_t *)m + 0x318) > 0) {
+    const uint8_t *o0 = *(const uint8_t *const *)(w0 + 0x10);
+    const uint8_t *o1 = *(const uint8_t *const *)(w1 + 0x10);
+    const void *trA = (*(const void *const *)((const uint8_t *)m + 0x308) == (const void *)o0)
+                          ? (const void *)(o0 + 0x08)
+                          : (const void *)(o1 + 0x08);
+    const void *trB = (*(const void *const *)((const uint8_t *)m + 0x308) == (const void *)o0)
+                          ? (const void *)(o1 + 0x08)
+                          : (const void *)(o0 + 0x08);
+    ((refresh_fn)(g_opt_pie + DST_OFF_BT_MANIFOLD_REFRESH))(m, trA, trB);
+  }
+}
+
 static void sj_bt_emit_contact_and_refresh(uint8_t *algo,
                                            const uint8_t *body0Wrap,
                                            const uint8_t *body1Wrap,
@@ -1161,7 +1122,6 @@ static void sj_bt_emit_contact_and_refresh(uint8_t *algo,
 {
   typedef void *(*disp_new_manifold_fn)(void *disp, const void *b0, const void *b1);
   typedef void  (*add_contact_fn)(void *res, const float *n, const float *p, float d);
-  typedef void  (*refresh_fn)(void *manifold, const void *trA, const void *trB);
   void *m = *(void **)(algo + 0x38);
   float n4[4], p4[4];
 
@@ -1193,19 +1153,8 @@ static void sj_bt_emit_contact_and_refresh(uint8_t *algo,
     ((add_contact_fn)rvtbl[0x20 / sizeof(void *)])(resultOut, n4, p4, depth);
   }
 
-  if (algo[0x40] != 0 && *(const int *)((const uint8_t *)m + 0x318) > 0) {
-    const uint8_t *w0 = *(const uint8_t *const *)(resultOut + 0x10);
-    const uint8_t *w1 = *(const uint8_t *const *)(resultOut + 0x18);
-    const uint8_t *o0 = *(const uint8_t *const *)(w0 + 0x10);
-    const uint8_t *o1 = *(const uint8_t *const *)(w1 + 0x10);
-    const void *trA = (*(const void *const *)((const uint8_t *)m + 0x308) == (const void *)o0)
-                          ? (const void *)(o0 + 0x08)
-                          : (const void *)(o1 + 0x08);
-    const void *trB = (*(const void *const *)((const uint8_t *)m + 0x308) == (const void *)o0)
-                          ? (const void *)(o1 + 0x08)
-                          : (const void *)(o0 + 0x08);
-    ((refresh_fn)(g_opt_pie + DST_OFF_BT_MANIFOLD_REFRESH))(m, trA, trB);
-  }
+  sj_bt_refresh_owned(algo, *(const uint8_t *const *)(resultOut + 0x10),
+                     *(const uint8_t *const *)(resultOut + 0x18));
 }
 
 /* Opt 21A hooks on btCompoundCompoundCollisionAlgorithm */
@@ -1294,6 +1243,15 @@ SJ_OPT_API int sj_bt_cc_cache_can_recover(int cache_size, int rem_children_ok,
   return 0;
 }
 
+/* Check live collision flags, even when the pair already has an algorithm.
+   Callback-bearing pairs require Bullet's full child manifolds. */
+static inline int sj_bt_custom_contact(const uint8_t *w0, const uint8_t *w1)
+{
+  const uint8_t *a = *(const uint8_t *const *)(w0 + 0x10);
+  const uint8_t *b = *(const uint8_t *const *)(w1 + 0x10);
+  return ((a[0xe0] | b[0xe0]) & 8u) != 0;
+}
+
 static void sj_bt_cc_process_hook(void *algo, const void *body0Wrap,
                                   const void *body1Wrap,
                                   const void *dispatchInfo, void *resultOut)
@@ -1307,7 +1265,7 @@ static void sj_bt_cc_process_hook(void *algo, const void *body0Wrap,
   const uint8_t *cache = *(const uint8_t *const *)(a + 0x10);
   float c0[3], u0[3], h0, r0, c1[3], u1[3], h1, r1;
 
-  if (s0 && s1 && cache &&
+  if (s0 && s1 && cache && !sj_bt_custom_contact(w0, w1) &&
       sj_bt_extract_single_cap_or_sphere(s0, *(const float *const *)(w0 + 0x18), c0, u0, &h0, &r0) &&
       sj_bt_extract_single_cap_or_sphere(s1, *(const float *const *)(w1 + 0x18), c1, u1, &h1, &r1)) {
     int csz = *(const int *)(cache + 0x0c);
@@ -1332,6 +1290,13 @@ static void sj_bt_cc_process_hook(void *algo, const void *body0Wrap,
     }
   }
 
+  /* Stock refreshes the previous contact before processing the next
+     substep (0x3c7ec7). Transfer that work on a live callback change.
+     A changed shape revision invalidates the previous manifold. */
+  if (a[0x40] && s0 && s1 && sj_bt_custom_contact(w0, w1) &&
+      *(const int *)(s0 + 0x60) == *(const int *)(a + 0x44) &&
+      *(const int *)(s1 + 0x60) == *(const int *)(a + 0x48))
+    sj_bt_refresh_owned(a, w0, w1);
   sj_bt_release_owned_manifold(a);
   if (g_opt_spawn_bullet_dbvt) {
     if (sj_bt_compound_needs_dbvt(s0))
@@ -1377,7 +1342,7 @@ static void sj_bt_comp_process_hook(void *algo, const void *body0Wrap,
   const uint8_t *otherShape = *(const uint8_t *const *)(otherWrap + 0x08);
   float c[3], u[3], h, r;
 
-  if (compShape && otherShape &&
+  if (compShape && otherShape && !sj_bt_custom_contact(w0, w1) &&
       *(const int *)(otherShape + 0x08) == 28 && /* STATIC_PLANE_PROXYTYPE */
       *(const int *)(compShape + 0x60) == *(const int *)(a + 0x44) &&
       sj_bt_extract_single_cap_or_sphere(compShape, *(const float *const *)(compWrap + 0x18),
@@ -1403,6 +1368,10 @@ static void sj_bt_comp_process_hook(void *algo, const void *body0Wrap,
     return;
   }
 
+  /* Same hand-off for the compound-plane path (0x3c4806). */
+  if (a[0x40] && compShape && sj_bt_custom_contact(w0, w1) &&
+      *(const int *)(compShape + 0x60) == *(const int *)(a + 0x44))
+    sj_bt_refresh_owned(a, w0, w1);
   sj_bt_release_owned_manifold(a);
   g_orig_bt_comp_process(algo, body0Wrap, body1Wrap, dispatchInfo, resultOut);
 }

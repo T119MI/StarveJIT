@@ -17,6 +17,37 @@ LUA51 = "lua5.1"
 LUAC51 = "luac5.1"
 
 FIXTURES = {
+    # Exercise the source compiler, the 5.1 translator and the dumper
+    # independently. The inner call returns an open list of arguments.
+    "nested_calls_127": "print(" + "tostring(" * 127 + "1" + ")" * 127 + ")",
+    "nested_calls_200_locals": (
+        "local " + ",".join(f"a{i}" for i in range(200)) + "\n"
+        "print(" + "tostring(" * 33 + "1" + ")" * 33 + ")"
+    ),
+    "sparse_append_and_reinsert": r"""
+local function visit(t)
+  local keys = {}
+  for k in pairs(t) do keys[#keys + 1] = k end
+  return table.concat(keys, ",")
+end
+for i = 1, 1200 do
+  local t = {1, 2, 3, nil, nil, 6, nil, nil}
+  t[#t+1] = 4
+  local after = #t
+  table.insert(t, 9)
+  if i == 1 or i == 1200 then print(after, #t, t[5], t[7], visit(t)) end
+end
+local t = {}
+t.b = 1
+t.f = 2
+t.d = 3
+print(visit(t))
+t.f = nil
+collectgarbage("collect")
+print(next(t, "f"))
+t.f = 4
+print(visit(t))
+""",
     "pairs_order_all_types": r"""
 local function dump(tag, t)
   local r = {}

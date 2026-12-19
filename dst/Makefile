@@ -20,12 +20,21 @@ LINUX_BINDINGS_A := $(LINUX_DIR)/libstarvejit_dst_bindings.a
 LINUX_SO := $(LINUX_DIR)/libstarvejit_dst.so
 WIN64_DLL := $(WIN64_DIR)/dbghelp.dll
 
-LINUX_OBJS := $(LINUX_DIR)/sj_dst_bindings.o $(LINUX_DIR)/sj_dst_plugins.o \
-	$(LINUX_DIR)/sj_dst_opt_linux.o $(LINUX_DIR)/sj_dst_inject.o
-WIN64_C_OBJS := $(WIN64_DIR)/sj_dst_bindings_win64.o $(WIN64_DIR)/sj_dst_plugins_win64.o \
-	$(WIN64_DIR)/sj_dst_inject_win64.o \
-	$(WIN64_DIR)/sj_dst_opt_win64.o $(WIN64_DIR)/sj_dst_opt_win64_server.o
-DEPS := $(LINUX_OBJS:.o=.d) $(WIN64_C_OBJS:.o=.d)
+# Only profile-dependent translation units are specialized. The generated
+# compatibility list is also the Win64 entry point's dispatch order.
+COMPAT_BUILDS := $(shell awk -F'[()]' '$$1 == "SJ_DST_BUILD" {print $$2}' builds/compat.inc)
+profile_objects = $(1)/$(2).o $(foreach id,$(COMPAT_BUILDS),$(1)/$(id)/$(2).o)
+profile_flags = $(if $(filter $(COMPAT_BUILDS),$(notdir $(@D))),-DSJ_DST_VARIANT=$(notdir $(@D)) -include builds/variant.h)
+LINUX_ENGINE := $(call profile_objects,$(LINUX_DIR),sj_dst_opt_linux)
+LINUX_ENTRY := $(call profile_objects,$(LINUX_DIR),sj_dst_inject)
+LINUX_SHARED := $(LINUX_DIR)/sj_dst_bindings.o $(LINUX_DIR)/sj_dst_plugins.o
+WIN64_CLIENT := $(call profile_objects,$(WIN64_DIR),sj_dst_opt_win64)
+WIN64_ENGINE := $(call profile_objects,$(WIN64_DIR),sj_dst_opt_win64_server)
+WIN64_ENTRY := $(call profile_objects,$(WIN64_DIR),sj_dst_inject_win64)
+WIN64_SHARED := $(WIN64_DIR)/sj_dst_bindings_win64.o $(WIN64_DIR)/sj_dst_plugins_win64.o
+WIN64_LINK := $(WIN64_CLIENT) $(WIN64_ENGINE) $(WIN64_SHARED) $(WIN64_DIR)/dbghelp_proxy_win64.o inject/dbghelp.def $(WIN64_LIB_A)
+WIN64_LDFLAGS := -static -static-libgcc -Wl,--enable-stdcall-fixup,--build-id -lshell32 -lm
+DEPS := $(patsubst %.o,%.d,$(LINUX_ENGINE) $(LINUX_ENTRY) $(LINUX_SHARED) $(WIN64_CLIENT) $(WIN64_ENGINE) $(WIN64_ENTRY) $(WIN64_SHARED))
 
 .PHONY: all win64 clean dst-oracle dst-oracle-win64 dst-trace dst-trace-win64
 
@@ -40,17 +49,19 @@ $(LINUX_DIR)/sj_dst_bindings.o: inject/sj_dst_bindings.c inject/sj_dst_bindings.
 $(LINUX_DIR)/sj_dst_plugins.o: plugins/sj_dst_plugins.c plugins/sj_dst_plugins.h $(ROOT)/workshop/modinfo.lua | $(LINUX_DIR)
 	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
 
-$(LINUX_DIR)/sj_dst_opt_linux.o: opt/sj_dst_opt_linux.c opt/sj_dst_opt_linux.h inject/sj_dst_guid.h | $(LINUX_DIR)
-	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) -c -o $@ $<
+$(LINUX_ENGINE): opt/sj_dst_opt_linux.c builds/variant.h
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
 
-$(LINUX_DIR)/sj_dst_inject.o: inject/sj_dst_inject.c inject/sj_dst_bindings.h plugins/sj_dst_plugins.h opt/sj_dst_opt_linux.h telemetry/sj_reporter_linux.h telemetry/sj_linux_crash.h telemetry/sj_telemetry_vm.h telemetry/sj_telemetry.h $(ROOT)/workshop/modinfo.lua | $(LINUX_DIR)
-	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
+$(LINUX_ENTRY): inject/sj_dst_inject.c builds/variant.h $(ROOT)/workshop/modinfo.lua
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
 
 $(LINUX_BINDINGS_A): $(LINUX_DIR)/sj_dst_bindings.o
 	ar rcs $@ $^
 
-$(LINUX_SO): $(LINUX_DIR)/sj_dst_inject.o $(LINUX_DIR)/sj_dst_bindings.o $(LINUX_DIR)/sj_dst_plugins.o $(LINUX_DIR)/sj_dst_opt_linux.o
-	$(CC) -o $@ $^ $(LDFLAGS)
+$(LINUX_SO): $(LINUX_ENTRY) $(LINUX_SHARED) $(LINUX_ENGINE) builds/compat.inc Makefile
+	$(CC) -o $@ $(filter %.o,$^) $(LDFLAGS)
 
 win64: $(WIN64_DLL) reporter-win64
 
@@ -60,29 +71,23 @@ $(WIN64_DIR)/sj_dst_bindings_win64.o: inject/sj_dst_bindings.c inject/sj_dst_bin
 $(WIN64_DIR)/sj_dst_plugins_win64.o: plugins/sj_dst_plugins.c plugins/sj_dst_plugins.h $(ROOT)/workshop/modinfo.lua | $(WIN64_DIR)
 	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
 
-$(WIN64_DIR)/sj_dst_inject_win64.o: inject/sj_dst_inject_win64.c inject/sj_dst_bindings.h plugins/sj_dst_plugins.h opt/sj_dst_opt_win64.h opt/sj_dst_opt_win64_server.h opt/sj_dst_win64_rvas.h inject/dbghelp_proxy.h telemetry/sj_reporter_win64.h telemetry/sj_win_crash.h telemetry/sj_telemetry_vm.h telemetry/sj_telemetry.h $(ROOT)/workshop/modinfo.lua | $(WIN64_DIR)
-	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
+$(WIN64_ENTRY): inject/sj_dst_inject_win64.c builds/variant.h $(ROOT)/workshop/modinfo.lua
+	@mkdir -p $(@D)
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
 
-$(WIN64_DIR)/sj_dst_opt_win64.o: opt/sj_dst_opt_win64.c opt/sj_dst_opt_win64.h opt/sj_dst_opt_win64_server.h | $(WIN64_DIR)
-	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) -c -o $@ $<
+$(WIN64_CLIENT): opt/sj_dst_opt_win64.c builds/variant.h
+	@mkdir -p $(@D)
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
 
-$(WIN64_DIR)/sj_dst_opt_win64_server.o: opt/sj_dst_opt_win64_server.c opt/sj_dst_opt_win64_server.h opt/sj_dst_win64_rvas.h inject/sj_dst_guid.h | $(WIN64_DIR)
-	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) -c -o $@ $<
+$(WIN64_ENGINE): opt/sj_dst_opt_win64_server.c builds/variant.h
+	@mkdir -p $(@D)
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
 
 $(WIN64_DIR)/dbghelp_proxy_win64.o: inject/dbghelp_proxy.S | $(WIN64_DIR)
 	$(WIN64_CC) -c -o $@ $<
 
-$(WIN64_DLL): Makefile $(WIN64_DIR)/sj_dst_inject_win64.o $(WIN64_DIR)/sj_dst_opt_win64.o $(WIN64_DIR)/sj_dst_opt_win64_server.o $(WIN64_DIR)/sj_dst_bindings_win64.o $(WIN64_DIR)/sj_dst_plugins_win64.o $(WIN64_DIR)/dbghelp_proxy_win64.o inject/dbghelp.def $(WIN64_LIB_A)
-	$(WIN64_CC) -shared -o $@ \
-		$(WIN64_DIR)/sj_dst_inject_win64.o \
-		$(WIN64_DIR)/sj_dst_opt_win64.o \
-		$(WIN64_DIR)/sj_dst_opt_win64_server.o \
-		$(WIN64_DIR)/sj_dst_bindings_win64.o \
-		$(WIN64_DIR)/sj_dst_plugins_win64.o \
-		$(WIN64_DIR)/dbghelp_proxy_win64.o \
-		inject/dbghelp.def \
-		$(WIN64_LIB_A) \
-		-static -static-libgcc -Wl,--enable-stdcall-fixup,--build-id -lshell32 -lm
+$(WIN64_DLL): $(WIN64_ENTRY) $(WIN64_LINK) builds/compat.inc Makefile
+	$(WIN64_CC) -shared -o $@ $(filter %.o %.def %.a,$^) $(WIN64_LDFLAGS)
 
 clean:
 	rm -f $(REPORT_DIR)/starvejit-reporter $(REPORT_DIR)/StarveJITReporter.exe
@@ -103,56 +108,50 @@ WIN64_BUILD_DIR := $(ROOT)/build/win64
 ORACLE_STRICT_CFLAGS := -O2 -Wall -Wextra -Werror -fPIC $(DST_INC)
 ORACLE_WIN64_STRICT_CFLAGS := -O2 -Wall -Wextra -Werror $(DST_INC)
 
+ORACLE_LINUX := $(call profile_objects,$(ORACLE_DIR),sj_dst_oracle_linux)
+ORACLE_WIN64 := $(call profile_objects,$(ORACLE_DIR),sj_dst_oracle_win64)
+TRACE_LINUX := $(call profile_objects,$(TRACE_DIR),sj_dst_inject_trace)
+TRACE_WIN64 := $(call profile_objects,$(TRACE_WIN64_DIR),sj_dst_inject_win64_trace)
+DEPS += $(patsubst %.o,%.d,$(ORACLE_LINUX) $(ORACLE_WIN64) $(TRACE_LINUX) $(TRACE_WIN64))
+
 dst-oracle: $(ROOT)/build/libdst_oracle.so
 
-$(ROOT)/build/libdst_oracle.so: oracle/sj_dst_oracle_linux.c oracle/sj_dst_oracle_trace.h
-	@mkdir -p $(ORACLE_DIR)
-	$(CC) $(ORACLE_STRICT_CFLAGS) -c -o $(ORACLE_DIR)/sj_dst_oracle_linux.o oracle/sj_dst_oracle_linux.c
-	$(CC) -shared -o $@ $(ORACLE_DIR)/sj_dst_oracle_linux.o -ldl -lpthread -lm
+$(ORACLE_LINUX): oracle/sj_dst_oracle_linux.c builds/variant.h
+	@mkdir -p $(@D)
+	$(CC) $(ORACLE_STRICT_CFLAGS) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
+
+$(ROOT)/build/libdst_oracle.so: $(ORACLE_LINUX) builds/compat.inc Makefile
+	$(CC) -shared -o $@ $(ORACLE_LINUX) -ldl -lpthread -lm
 
 dst-oracle-win64: $(WIN64_BUILD_DIR)/dbghelp_oracle.dll
 
-$(WIN64_BUILD_DIR)/dbghelp_oracle.dll: oracle/sj_dst_oracle_win64.c oracle/sj_dst_oracle_trace.h inject/dbghelp_proxy.h inject/dbghelp_proxy.S inject/dbghelp.def
-	@mkdir -p $(ORACLE_DIR) $(WIN64_BUILD_DIR)
-	$(WIN64_CC) $(ORACLE_WIN64_STRICT_CFLAGS) -c -o $(ORACLE_DIR)/sj_dst_oracle_win64.o oracle/sj_dst_oracle_win64.c
-	$(WIN64_CC) -c -o $(ORACLE_DIR)/dbghelp_proxy_oracle.o inject/dbghelp_proxy.S
-	$(WIN64_CC) -shared -o $@ \
-		$(ORACLE_DIR)/sj_dst_oracle_win64.o \
-		$(ORACLE_DIR)/dbghelp_proxy_oracle.o \
-		inject/dbghelp.def \
-		-static -static-libgcc -Wl,--enable-stdcall-fixup,--build-id -lm
+$(ORACLE_WIN64): oracle/sj_dst_oracle_win64.c builds/variant.h
+	@mkdir -p $(@D)
+	$(WIN64_CC) $(ORACLE_WIN64_STRICT_CFLAGS) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
+
+$(WIN64_BUILD_DIR)/dbghelp_oracle.dll: $(ORACLE_WIN64) $(WIN64_DIR)/dbghelp_proxy_win64.o inject/dbghelp.def builds/compat.inc Makefile
+	@mkdir -p $(@D)
+	$(WIN64_CC) -shared -o $@ $(filter %.o %.def,$^) -static -static-libgcc -Wl,--enable-stdcall-fixup,--build-id -lm
 
 dst-trace: $(ROOT)/build/libstarvejit_dst_trace.so
 
-$(TRACE_DIR)/sj_dst_inject_trace.o: inject/sj_dst_inject.c oracle/sj_dst_oracle_sj.h oracle/sj_dst_oracle_trace.h $(ROOT)/workshop/modinfo.lua
-	@mkdir -p $(TRACE_DIR)
-	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) -Werror -DSTARVEJIT_ORACLE_TRACE=1 $(VERSION_FLAGS) -c -o $@ $<
+$(TRACE_LINUX): inject/sj_dst_inject.c builds/variant.h $(ROOT)/workshop/modinfo.lua
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) -Werror -DSTARVEJIT_ORACLE_TRACE=1 $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
 
-$(ROOT)/build/libstarvejit_dst_trace.so: $(TRACE_DIR)/sj_dst_inject_trace.o $(LINUX_DIR)/sj_dst_bindings.o $(LINUX_DIR)/sj_dst_plugins.o $(LINUX_DIR)/sj_dst_opt_linux.o
-	$(CC) -shared -o $@ $^ \
+$(ROOT)/build/libstarvejit_dst_trace.so: $(TRACE_LINUX) $(LINUX_SHARED) $(LINUX_ENGINE) builds/compat.inc Makefile
+	$(CC) -shared -o $@ $(filter %.o,$^) \
 		-L$(LIB_DIR) -lstarvejit -ldl -lpthread -lm -Wl,-rpath,'$$ORIGIN/../lib' -Wl,-rpath,'$(LIB_DIR)'
 
 dst-trace-win64: $(WIN64_BUILD_DIR)/dbghelp_trace.dll
 
-$(TRACE_WIN64_DIR)/sj_dst_inject_win64_trace.o: inject/sj_dst_inject_win64.c oracle/sj_dst_oracle_sj.h oracle/sj_dst_oracle_trace.h $(ROOT)/workshop/modinfo.lua
-	@mkdir -p $(TRACE_WIN64_DIR)
-	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) -Werror -DSTARVEJIT_ORACLE_TRACE=1 $(VERSION_FLAGS) -c -o $@ $<
+$(TRACE_WIN64): inject/sj_dst_inject_win64.c builds/variant.h $(ROOT)/workshop/modinfo.lua
+	@mkdir -p $(@D)
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) -Werror -DSTARVEJIT_ORACLE_TRACE=1 $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
 
-$(WIN64_BUILD_DIR)/dbghelp_trace.dll: $(TRACE_WIN64_DIR)/sj_dst_inject_win64_trace.o \
-		$(WIN64_DIR)/sj_dst_opt_win64.o $(WIN64_DIR)/sj_dst_opt_win64_server.o \
-		$(WIN64_DIR)/sj_dst_bindings_win64.o $(WIN64_DIR)/sj_dst_plugins_win64.o \
-		$(WIN64_DIR)/dbghelp_proxy_win64.o inject/dbghelp.def $(WIN64_LIB_A)
-	@mkdir -p $(WIN64_BUILD_DIR)
-	$(WIN64_CC) -shared -o $@ \
-		$(TRACE_WIN64_DIR)/sj_dst_inject_win64_trace.o \
-		$(WIN64_DIR)/sj_dst_opt_win64.o \
-		$(WIN64_DIR)/sj_dst_opt_win64_server.o \
-		$(WIN64_DIR)/sj_dst_bindings_win64.o \
-		$(WIN64_DIR)/sj_dst_plugins_win64.o \
-		$(WIN64_DIR)/dbghelp_proxy_win64.o \
-		inject/dbghelp.def \
-		$(WIN64_LIB_A) \
-		-static -static-libgcc -Wl,--enable-stdcall-fixup,--build-id -lshell32 -lm
+$(WIN64_BUILD_DIR)/dbghelp_trace.dll: $(TRACE_WIN64) $(WIN64_LINK) builds/compat.inc Makefile
+	@mkdir -p $(@D)
+	$(WIN64_CC) -shared -o $@ $(filter %.o %.def %.a,$^) $(WIN64_LDFLAGS)
 
 CXX ?= g++
 WIN64_CXX ?= x86_64-w64-mingw32-g++
@@ -186,5 +185,4 @@ reporter-linux: $(REPORT_DIR)/starvejit-reporter
 reporter-win64: $(REPORT_DIR)/StarveJITReporter.exe
 	$(call stage_helper,$(LIB_DIR)/win64/StarveJIT)
 
-DEPS += $(TRACE_DIR)/sj_dst_inject_trace.d $(TRACE_WIN64_DIR)/sj_dst_inject_win64_trace.d
 -include $(DEPS)

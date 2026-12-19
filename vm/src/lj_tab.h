@@ -61,6 +61,7 @@ static LJ_AINLINE Node *hashnum(const GCtab *t, cTValue *o)
 #define hsize2hbits(s)	((s) ? ((s)==1 ? 1 : 1+lj_fls((uint32_t)((s)-1))) : 0)
 
 #ifdef STARVEJIT
+LJ_FUNCA GCtab *lj_tab_new_ctor(lua_State *L, uint32_t asize, uint32_t hbits);
 LJ_FUNC GCtab *lj_tab_new_reserved(lua_State *L, uint32_t hbits);
 #endif
 LJ_FUNCA GCtab *lj_tab_new(lua_State *L, uint32_t asize, uint32_t hbits);
@@ -84,9 +85,20 @@ LJ_FUNC void LJ_FASTCALL sj_tab_mark_ever_mt(global_State *g, GCtab *t);
 LJ_FUNC void LJ_FASTCALL sj_tab_mark_oop_inst(global_State *g, GCtab *t, GCtab *mt);
 LJ_FUNC void LJ_FASTCALL sj_tab_mark_oop_inst_jit(lua_State *L, GCtab *t);
 LJ_FUNC void sj_shape_freeall(global_State *g);
+LJ_FUNC SJShape *sj_shape_find_transition(global_State *g, const SJShape *sh, const GCstr *key);
 LJ_FUNC int32_t sj_shape_find_slot(const SJShape *sh, const GCstr *key);
-LJ_FUNC GCtab *sj_tab_new_shaped(lua_State *L, uint32_t cap_cls, uint16_t shape_id);
 LJ_FUNC void sj_tab_unshape(lua_State *L, GCtab *t);
+LJ_FUNC int sj_tab_unshape_nothrow(lua_State *L, GCtab *t);
+
+/* PUC marks collectable keys in nil-valued slots dead at traversal.
+** Keep the pointer for next(t,k), but ordinary lookup must miss it.
+** With GC64 an unused node is *all* ones. A nil tag with an aligned
+** pointer payload is distinct from both an unused node and any Lua key. */
+static LJ_AINLINE void sj_tab_deadkey(TValue *key)
+{
+  if (tvisgcv(key)) key->u64 |= ~LJ_GCVMASK;
+}
+
 LJ_FUNC TValue *sj_tab_shape_setstr(lua_State *L, GCtab *t, const GCstr *key);
 LJ_FUNCA TValue * LJ_FASTCALL sj_tab_shape_getstr_asm(GCtab *t, const GCstr *key);
 #else

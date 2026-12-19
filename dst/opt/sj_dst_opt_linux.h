@@ -196,44 +196,6 @@ void *sj_phys_defer_pop(SjPhysDeferQueue *q);
 int   sj_phys_should_be_active(const uint8_t *phys);
 int   sj_phys_should_be_in_world(const uint8_t *phys);
 
-/* Opt 20C: Lua-only OnEntityWake FIFO burst pacing kernel */
-typedef struct SjWakeFifoEntry {
-  uint32_t guid;
-  uint32_t gen;
-} SjWakeFifoEntry;
-
-typedef struct SjWakeHashSlot {
-  uint32_t key;  /* 0 = empty, 0xffffffffu = tombstone, else guid */
-  uint32_t gen;  /* active generation for this guid */
-} SjWakeHashSlot;
-
-typedef struct SjWakeFifo {
-  void *owner_sim;
-  SjWakeFifoEntry *ring;
-  uint32_t ring_cap;
-  uint32_t head;
-  uint32_t tail;
-  SjWakeHashSlot *map;
-  uint32_t map_cap;
-  uint32_t map_size;
-  uint32_t map_used;
-  uint32_t next_gen;
-  int wakes_this_frame;
-  int budget;
-  int active;
-} SjWakeFifo;
-
-void sj_wake_fifo_init(SjWakeFifo *q, int budget);
-void sj_wake_fifo_free(SjWakeFifo *q);
-void sj_wake_fifo_clear(SjWakeFifo *q);
-int  sj_wake_fifo_contains(const SjWakeFifo *q, uint32_t guid);
-int  sj_wake_fifo_push(SjWakeFifo *q, uint32_t guid);
-int  sj_wake_fifo_cancel(SjWakeFifo *q, uint32_t guid);
-int  sj_wake_fifo_pop(SjWakeFifo *q, uint32_t *out_guid);
-void sj_wake_fifo_on_frame_begin(SjWakeFifo *q, void *sim);
-int  sj_wake_fifo_on_wake(SjWakeFifo *q, void *sim, uint32_t guid,
-                          int sim_playing, int is_exempt);
-
 /* Opt 21A/B/D: Bullet analytical narrowphase & SSE2 AABB kernels */
 void sj_bt_capsule_capsule_contact(const float c0[3], const float u0[3],
                                    float h0, float r0,
@@ -346,25 +308,12 @@ uint64_t sj_netid_mgr_get_new_id_kernel(const SjNetIdMap *m,
                                         uint64_t *shared_id_ptr,
                                         uint64_t min_id, uint64_t max_id);
 
-/* Opt 31: Early no-listener skip decision & tuned default wake budget (40) */
-#define SJ_WAKE_BUDGET_DEFAULT 40
+/* Opt 31: Early no-listener skip decision */
 int sj_push_all_events_skip_decide(int stock_ok, int has_any_field,
                                    int listeners_empty);
 
 /* Opt 32: Fast cEntity::CreateSceneNode "ENT_%u" SDBM hash kernel */
 uint32_t sj_ent_guid_hash(uint32_t guid);
-
-/* Opt 33: Heavy-frame adaptive OnEntityWake deferral & drain frame-cap kernels */
-#define SJ_WAKE_HEAVY_MS_DEFAULT     12
-#define SJ_WAKE_DRAIN_CAP_MS_DEFAULT 20
-int sj_wake_fifo_on_wake_ex(SjWakeFifo *q, void *sim, uint32_t guid,
-                            int sim_playing, int is_exempt,
-                            uint64_t frame_elapsed_ns,
-                            uint64_t heavy_defer_ns);
-int sj_wake_drain_should_stop(int drained, uint64_t drain_elapsed_ns,
-                              uint64_t drain_cap_ns,
-                              uint64_t frame_elapsed_ns,
-                              uint64_t frame_cap_ns);
 
 /* Opt 34: ReplicaManager OrderedList bulk kernels & net_ushortarray diff kernel */
 typedef struct SjOrderedPair {
@@ -503,10 +452,6 @@ typedef struct SjPwMtCache {
 void sj_pw_mt_cache_invalidate(SjPwMtCache *c);
 uint8_t sj_pw_mt_cache_lookup(const SjPwMtCache *c, const void *mt);
 void sj_pw_mt_cache_store(SjPwMtCache *c, const void *mt, uint8_t status);
-
-int sj_wake_should_predefer_heavy(int fifo_active, int sim_playing,
-                                  int is_exempt, uint64_t frame_elapsed_ns,
-                                  uint64_t heavy_defer_ns);
 
 void sj_ent_post_flush_fast(void *ent, void *noop_fn);
 
@@ -874,9 +819,9 @@ void sj_ent_cache_mru_invalidate(SjEntCacheMru *mru, const void *ent);
 int sj_phys_direct_action_decide(int has_body, int in_world, int want_after,
                                  int notify_lua, int wake_skip_proven);
 
-/* Opt 61C: Exact createProxy fat-AABB margin & O(1) swap-with-last cell erase */
+/* Opt 61C: Exact createProxy fat-AABB margin & stable cell erase */
 float sj_bt_create_proxy_margin(uint32_t cflags, float contact_thresh);
-int   sj_sh_cell_swap_erase(void **beg, void ***io_end, const void *target);
+int   sj_sh_cell_erase(void **beg, void ***io_end, const void *target);
 
 /* Opt 61D: 8-slot GC-safe & mutation-safe FindEntities tag-table cache */
 #define SJ_FE_TAG_TAB_CACHE_SIZE 8u
@@ -1519,10 +1464,7 @@ int sj_phys_mask_inplace_plan_r30(int16_t old_grp, int16_t old_msk,
                                   int16_t new_grp, int16_t new_msk,
                                   int *out_bits_cleared, int *out_bits_added);
 
-/* Opt 73B: 3-pass IEEE-754 non-negative float dist2 radix sort + 64-slot
-   direct-mapped tag-table cache for SimProxy::FindEntities. */
-void sj_find_ent_radix_sort_r30(SjFindEntItem *items, size_t n);
-
+/* Opt 73B: 64-slot direct-mapped tag-table cache for SimProxy::FindEntities. */
 #define SJ_FE_TAG_TAB_HT64_SIZE 64u
 #define SJ_FE_TAG_TAB_HT64_MASK (SJ_FE_TAG_TAB_HT64_SIZE - 1u)
 
@@ -1600,6 +1542,7 @@ typedef struct SjPreflushDirtyBufR31 {
 } SjPreflushDirtyBufR31;
 
 void sj_preflush_buf_reset_r31(SjPreflushDirtyBufR31 *buf);
+void sj_preflush_buf_unqueue_r31(SjPreflushDirtyBufR31 *buf, const void *ent);
 int sj_preflush_buf_record_r31(SjPreflushDirtyBufR31 *buf, uint8_t *ent,
                                uint8_t *nv, int *out_already_queued);
 int32_t sj_preflush_buf_find_head_r31(const SjPreflushDirtyBufR31 *buf,

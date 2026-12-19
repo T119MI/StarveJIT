@@ -383,7 +383,9 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
 	** contain a _JUMP_BUFFER*, but hopefully nobody is looking too closely
 	** at this point.
 	*/
+	memset(&rec2, 0, sizeof(rec2));
 	rec2.ExceptionCode = STATUS_LONGJUMP;
+	rec2.ExceptionFlags = 0;
 	rec2.ExceptionRecord = rec;
 	rec2.ExceptionAddress = 0;
 	rec2.NumberParameters = 1;

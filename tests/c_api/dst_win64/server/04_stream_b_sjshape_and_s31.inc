@@ -51,7 +51,7 @@ static float   g_sb_last_shape_h = 0.0f;
 static void sb_mock_orig_update_active(void *comp_v, uint8_t notify_lua)
 {
   uint8_t *comp = (uint8_t *)comp_v;
-  uint8_t *body = *(uint8_t **)(comp + 0x78);
+  uint8_t *body = *(uint8_t **)(comp + SJ_PHYS_WIN_OFF_BODY);
   int want;
   g_sb_orig_upd_calls++;
   g_sb_orig_upd_last_notify = notify_lua;
@@ -68,37 +68,37 @@ static void sb_mock_orig_update_active(void *comp_v, uint8_t notify_lua)
   }
 }
 
-/* Simulates Klei cPhysicsComponent::SetActive (srv 0x09a480 / cli 0x0a5cc0) */
+/* Simulates Klei cPhysicsComponent::SetActive */
 static void sb_mock_phys_set_active(void *comp_v, uint8_t en)
 {
   uint8_t *comp = (uint8_t *)comp_v;
   g_sb_set_active_calls++;
-  if (comp[0xa4] == en) return;
-  comp[0xa4] = en;
+  if (comp[SJ_PHYS_WIN_OFF_ACTIVE] == en) return;
+  comp[SJ_PHYS_WIN_OFF_ACTIVE] = en;
   sj_srv_ut_call_phys_update_active_hook(comp, 1u);
 }
 
-/* Simulates Klei cPhysicsComponent::SetDontRemoveOnSleep (srv 0x09a4b0 / cli 0x0a5cf0) */
+/* Simulates Klei cPhysicsComponent::SetDontRemoveOnSleep */
 static void sb_mock_phys_set_dontrem(void *comp_v, uint8_t en)
 {
   uint8_t *comp = (uint8_t *)comp_v;
   g_sb_set_dontrem_calls++;
-  comp[0xa5] = en;
+  comp[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] = en;
   sj_srv_ut_call_phys_update_active_hook(comp, 1u);
 }
 
-/* Simulates Klei cPhysicsComponent::SetShape (srv 0x09b610 / cli 0x0a6f50) */
+/* Simulates Klei cPhysicsComponent::SetShape */
 static void sb_mock_phys_set_shape(void *comp_v, int32_t shape_type, float r, float h)
 {
   uint8_t *comp = (uint8_t *)comp_v;
-  uint8_t *old_body = *(uint8_t **)(comp + 0x78);
+  uint8_t *old_body = *(uint8_t **)(comp + SJ_PHYS_WIN_OFF_BODY);
   uint8_t notify_lua = (!old_body || *(void **)(old_body + 0xc8) != NULL) ? 1u : 0u;
   g_sb_set_shape_calls++;
   g_sb_last_shape_type = shape_type;
   g_sb_last_shape_r = r;
   g_sb_last_shape_h = h;
   memset(g_sb_new_body_storage, 0, sizeof(g_sb_new_body_storage));
-  *(void **)(comp + 0x78) = g_sb_new_body_storage; /* new body has bpHandle == NULL */
+  *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = g_sb_new_body_storage; /* new body has bpHandle == NULL */
   sj_srv_ut_call_phys_update_active_hook(comp, notify_lua);
 }
 
@@ -114,7 +114,7 @@ static int sb_mock_jit_thunk(lua_State *L)
 static void test_stream_b_follower_abi_and_phys_opt64a(void)
 {
   SjSrvUtPhysMockFns mf;
-  uint8_t proxy[0x30], comp[0x100], tr[0x80], ent[0x200], sim[0x100], em[0x280], body[0x120];
+  uint8_t proxy[0x30], comp[0x120], tr[0x80], ent[0x200], sim[0x100], em[0x280], body[0x120];
   uint8_t parent_dummy[0x40];
 
   printf("[35] Testing STARVEJIT-N (Follower::SetOffset ABI) & STARVEJIT-G (Opt 64A Physics)...\n");
@@ -150,7 +150,7 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
         "Follower::SetOffset passes const float v[3] via RDX with exact values");
 
   /* --- 35B: STARVEJIT-G Physics::Teleport !isfinite guard --- */
-  *(void **)(comp + 0x28) = tr;
+  *(void **)(comp + SJ_PHYS_WIN_OFF_TRANSFORM) = tr;
   *(void **)(tr + 0x18)   = ent;
   *(void **)(ent + 0xf0)  = sim;
   *(void **)(sim + 0x78)  = em;
@@ -207,28 +207,28 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
   memset(comp, 0, sizeof(comp));
   memset(ent, 0, sizeof(ent));
   memset(body, 0, sizeof(body));
-  *(void **)(comp + 0x18) = ent;
-  *(void **)(comp + 0x78) = body;
-  comp[0xa4] = 1; /* m_active = true */
+  *(void **)(comp + SJ_PHYS_WIN_OFF_OWNER_ENT) = ent;
+  *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = body;
+  comp[SJ_PHYS_WIN_OFF_ACTIVE] = 1; /* m_active = true */
   CHECK(sj_srv_phys_should_be_active(comp) == 1, "active awake root entity -> active");
   CHECK(sj_srv_phys_is_in_world_now(comp) == 0, "bpHandle NULL -> not in world");
   *(void **)(body + 0xc8) = g_sb_fake_bp_handle;
   CHECK(sj_srv_phys_is_in_world_now(comp) == 1, "body+0xc8 non-NULL -> in world");
-  comp[0xa4] = 0;
-  CHECK(sj_srv_phys_should_be_active(comp) == 0, "comp+0xa4==0 -> inactive");
-  comp[0xa4] = 1;
+  comp[SJ_PHYS_WIN_OFF_ACTIVE] = 0;
+  CHECK(sj_srv_phys_should_be_active(comp) == 0, "comp active==0 -> inactive");
+  comp[SJ_PHYS_WIN_OFF_ACTIVE] = 1;
   ent[0x1c4] = 1; /* sleeping */
   CHECK(sj_srv_phys_should_be_active(comp) == 0, "ent+0x1c4!=0 & ref==0 & dontrem==0 -> inactive");
-  comp[0xa5] = 1; /* dontRemoveOnSleep */
-  CHECK(sj_srv_phys_should_be_active(comp) == 1, "comp+0xa5!=0 overrides sleep");
-  comp[0xa5] = 0;
-  *(uint16_t *)(comp + 0xa6) = 1; /* keepActiveRefCount > 0 */
-  CHECK(sj_srv_phys_should_be_active(comp) == 1, "comp+0xa6>0 overrides sleep");
+  comp[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] = 1; /* dontRemoveOnSleep */
+  CHECK(sj_srv_phys_should_be_active(comp) == 1, "comp dontrem!=0 overrides sleep");
+  comp[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] = 0;
+  *(uint16_t *)(comp + SJ_PHYS_WIN_OFF_WAKE_CNT) = 1; /* keepActiveRefCount > 0 */
+  CHECK(sj_srv_phys_should_be_active(comp) == 1, "comp wake_cnt>0 overrides sleep");
   *(void **)(ent + 0xa0) = parent_dummy; /* m_parent != NULL */
   CHECK(sj_srv_phys_should_be_active(comp) == 0, "ent+0xa0!=NULL forces inactive");
   *(void **)(ent + 0xa0) = NULL;
   ent[0x1c4] = 0;
-  *(uint16_t *)(comp + 0xa6) = 0;
+  *(uint16_t *)(comp + SJ_PHYS_WIN_OFF_WAKE_CNT) = 0;
 
   /* --- 35E: sj_srv_pw_ro_chain_decide_step kernel --- */
   CHECK(sj_srv_pw_ro_chain_decide_step(1, 0, 0, 0, 6) == 0, "has_key -> fallback");
@@ -279,18 +279,18 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
     *(void **)(ent + 0xf0) = sim;
     *(void **)(sim + 0xb0) = L;
     *(uint32_t *)(ent + 0x08) = 1001u;
-    *(void **)(comp + 0x18) = ent;
-    *(void **)(comp + 0x78) = body;
+    *(void **)(comp + SJ_PHYS_WIN_OFF_OWNER_ENT) = ent;
+    *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = body;
     *(void **)(body + 0xc8) = NULL;
-    comp[0xa4] = 1;
-    comp[0xa5] = 0;
-    *(uint16_t *)(comp + 0xa6) = 0;
+    comp[SJ_PHYS_WIN_OFF_ACTIVE] = 1;
+    comp[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] = 0;
+    *(uint16_t *)(comp + SJ_PHYS_WIN_OFF_WAKE_CNT) = 0;
     ent[0x1c4] = 0;
     *(void **)(ent + 0xa0) = NULL;
 
     /* Before first normal UpdateActiveState, g_srv_pw_ro_L is NULL -> wake_skip == 0 -> SetSphere deopts (-1) */
     g_sb_set_shape_calls = 0;
-    *(void **)(comp + 0x78) = NULL;
+    *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = NULL;
     CHECK(sj_srv_ut_dir_phys_set_sphere(proxy, 1.0) == -1 && g_sb_set_shape_calls == 0,
           "Cold state before pinning deopts SetSphere cleanly");
 
@@ -311,7 +311,7 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
 
     /* Trigger ONE normal (non-Direct-Bridge) UpdateActiveState -> pins g_srv_pw_ro_* & class_idx
        AND proves Opt 20A skips OnPhysicsWake on entity 1001! */
-    *(void **)(comp + 0x78) = body;
+    *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = body;
     *(void **)(body + 0xc8) = NULL;
     g_sb_orig_upd_calls = 0;
     g_sb_orig_upd_lua_wakes = 0;
@@ -337,7 +337,23 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
           g_sb_orig_upd_lua_wakes == 0,
           "SetCylinder succeeds on IR_CALLXS with zero Lua re-entry");
 
-    /* 2) SetActive(true) when already active (comp[0xa4]==1) -> immediate no-op without calling C++ */
+#if SJ_DST_CONTRACT_PHYS_SETSHAPE_RELATED_GUARD
+    /* Build 768513+ linked physics (mRelatedComponents non-empty) MUST deopt (-1)! */
+    {
+      void *rel_items[1] = { comp };
+      *(void **)(comp + SJ_PHYS_WIN_OFF_RELATED_BEGIN) = &rel_items[0];
+      *(void **)(comp + SJ_PHYS_WIN_OFF_RELATED_END)   = &rel_items[1];
+      CHECK(sj_srv_ut_dir_phys_set_sphere(proxy, 0.5) == -1 &&
+            sj_srv_ut_dir_phys_set_capsule(proxy, 0.75, 1.5) == -1 &&
+            sj_srv_ut_dir_phys_set_cylinder(proxy, 1.25, 2.0) == -1 &&
+            g_sb_set_shape_calls == 3,
+            "Linked physics mRelatedComponents non-empty deopts SetShape cleanly");
+      *(void **)(comp + SJ_PHYS_WIN_OFF_RELATED_BEGIN) = NULL;
+      *(void **)(comp + SJ_PHYS_WIN_OFF_RELATED_END)   = NULL;
+    }
+#endif
+
+    /* 2) SetActive(true) when already active -> immediate no-op without calling C++ */
     g_sb_set_active_calls = 0;
     CHECK(sj_srv_ut_dir_phys_set_active(proxy, 1) == 0 && g_sb_set_active_calls == 0,
           "SetActive unchanged flag is zero-cost no-op");
@@ -347,8 +363,8 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
           "SetActive(false) in_world deopts for OnPhysicsSleep");
 
     /* 4) SetActive(true) transitioning inactive->active on proven-safe entity 1001 -> stays fast (0)! */
-    comp[0xa4] = 0;
-    *(void **)(*(uint8_t **)(comp + 0x78) + 0xc8) = NULL;
+    comp[SJ_PHYS_WIN_OFF_ACTIVE] = 0;
+    *(void **)(*(uint8_t **)(comp + SJ_PHYS_WIN_OFF_BODY) + 0xc8) = NULL;
     g_sb_orig_upd_lua_wakes = 0;
     CHECK(sj_srv_ut_dir_phys_set_active(proxy, 1) == 0 && g_sb_set_active_calls == 1 &&
           g_sb_orig_upd_lua_wakes == 0 && sj_srv_phys_is_in_world_now(comp) == 1,
@@ -356,8 +372,8 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
 
     /* 5) SetDontRemoveOnSleep(true) waking a sleeping entity -> stays fast (0) on safe entity 1001 */
     ent[0x1c4] = 1; /* sleeping */
-    comp[0xa5] = 0;
-    *(void **)(*(uint8_t **)(comp + 0x78) + 0xc8) = NULL;
+    comp[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] = 0;
+    *(void **)(*(uint8_t **)(comp + SJ_PHYS_WIN_OFF_BODY) + 0xc8) = NULL;
     g_sb_set_dontrem_calls = 0;
     g_sb_orig_upd_lua_wakes = 0;
     CHECK(sj_srv_ut_dir_phys_set_dontrem(proxy, 1) == 0 && g_sb_set_dontrem_calls == 1 &&
@@ -368,11 +384,11 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
     CHECK(sj_srv_ut_dir_phys_set_dontrem(proxy, 0) == -1 && g_sb_set_dontrem_calls == 1,
           "SetDontRemoveOnSleep(false) sleep transition deopts (-1)");
     ent[0x1c4] = 0;
-    comp[0xa5] = 0;
+    comp[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] = 0;
 
     /* 6) SetActive & SetDontRemoveOnSleep with body == NULL -> always safe direct C++ call */
-    *(void **)(comp + 0x78) = NULL;
-    comp[0xa4] = 0;
+    *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = NULL;
+    comp[SJ_PHYS_WIN_OFF_ACTIVE] = 0;
     g_sb_set_active_calls = 0;
     g_sb_set_dontrem_calls = 0;
     CHECK(sj_srv_ut_dir_phys_set_active(proxy, 1) == 0 && g_sb_set_active_calls == 1,
@@ -381,12 +397,12 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
           "SetDontRemoveOnSleep with body==NULL calls C++ directly");
 
     /* 7) Entities 1002..1006 MUST ALL fail wake-skip and deopt (-1) cleanly! */
-    *(void **)(comp + 0x78) = body;
+    *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = body;
     *(void **)(body + 0xc8) = NULL;
-    comp[0xa4] = 1;
+    comp[SJ_PHYS_WIN_OFF_ACTIVE] = 1;
     *(uint32_t *)(ent + 0x08) = 1002u; /* inst.OnPhysicsWake */
     CHECK(sj_srv_ut_phys_can_skip_wake_readonly(comp) == 0, "inst.OnPhysicsWake blocks skip");
-    *(void **)(comp + 0x78) = NULL; /* notify_lua = 1 */
+    *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = NULL; /* notify_lua = 1 */
     CHECK(sj_srv_ut_dir_phys_set_sphere(proxy, 1.0) == -1, "SetSphere deopts for inst.OnPhysicsWake");
 
     *(uint32_t *)(ent + 0x08) = 1003u; /* component __index table OnPhysicsWake */
@@ -405,7 +421,7 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
 
     /* 8) SetShape with old_body != NULL && old_body->bp == NULL -> notify_lua=0 -> stays fast EVEN on 1002! */
     *(uint32_t *)(ent + 0x08) = 1002u;
-    *(void **)(comp + 0x78) = body;
+    *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = body;
     *(void **)(body + 0xc8) = NULL;
     g_sb_set_shape_calls = 0;
     g_sb_orig_upd_lua_wakes = 0;
@@ -439,8 +455,8 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
     /* 11) Fail-closed when UpdateActiveState is NOT hooked */
     mf.update_active_hooked = 0;
     sj_srv_ut_setup_phys_mocks(&mf);
-    comp[0xa4] = 0;
-    *(void **)(comp + 0x78) = body;
+    comp[SJ_PHYS_WIN_OFF_ACTIVE] = 0;
+    *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = body;
     *(void **)(body + 0xc8) = NULL;
     CHECK(sj_srv_ut_dir_phys_set_active(proxy, 0) == 0,
           "SetActive unchanged still no-ops even if UpdateActiveState unhooked");
@@ -460,8 +476,8 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
 
       mf.update_active_hooked = 1;
       sj_srv_ut_setup_phys_mocks(&mf);
-      comp[0xa4] = 1;
-      *(void **)(comp + 0x78) = body;
+      comp[SJ_PHYS_WIN_OFF_ACTIVE] = 1;
+      *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = body;
       *(void **)(body + 0xc8) = NULL;
       sj_srv_ut_call_phys_update_active_hook(comp, 1u); /* re-pin L */
       CHECK(sj_srv_ut_phys_can_skip_wake_readonly(comp) == 1, "re-pinned L for JIT test");
@@ -556,7 +572,7 @@ int      sj_srv_ut_pf_parse_flags_tab(const GCtab *t, uint8_t flags[6]);
 static void test_sjshape_opt64a_and_table_helpers(void)
 {
   printf("[36] Testing real SJShape tables in Opt 64A, getstr_fast, PF flags & FindEntities...\n");
-  uint8_t sim[0x200], ent[0x200], comp[0x100], body[0x120];
+  uint8_t sim[0x200], ent[0x200], comp[0x120], body[0x120];
   uint8_t proxy[0x30];
   SjSrvUtPhysMockFns mf;
   lua_State *L;
@@ -742,12 +758,12 @@ static void test_sjshape_opt64a_and_table_helpers(void)
           shaped component instances & shaped Class(props) "_" tables! */
     *(void **)(ent + 0xf0) = sim;
     *(void **)(sim + 0xb0) = L;
-    *(void **)(comp + 0x18) = ent;
-    *(void **)(comp + 0x78) = body;
+    *(void **)(comp + SJ_PHYS_WIN_OFF_OWNER_ENT) = ent;
+    *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = body;
     *(void **)(body + 0xc8) = NULL;
-    comp[0xa4] = 1;
-    comp[0xa5] = 0;
-    *(uint16_t *)(comp + 0xa6) = 0;
+    comp[SJ_PHYS_WIN_OFF_ACTIVE] = 1;
+    comp[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] = 0;
+    *(uint16_t *)(comp + SJ_PHYS_WIN_OFF_WAKE_CNT) = 0;
     ent[0x1c4] = 0;
     *(void **)(ent + 0xa0) = NULL;
 
@@ -761,7 +777,7 @@ static void test_sjshape_opt64a_and_table_helpers(void)
           "Shaped safe entity 2001 pins class_idx and suppresses no-op OnPhysicsWake");
     CHECK(sj_srv_ut_phys_can_skip_wake_readonly(comp) == 1,
           "Read-only proof succeeds for shaped safe entity 2001");
-    *(void **)(comp + 0x78) = NULL; /* notify_lua = 1 on SetSphere */
+    *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = NULL; /* notify_lua = 1 on SetSphere */
     g_sb_set_shape_calls = 0;
     g_sb_orig_upd_lua_wakes = 0;
     CHECK(sj_srv_ut_dir_phys_set_sphere(proxy, 0.5) == 0 && g_sb_set_shape_calls == 1 &&
@@ -769,7 +785,7 @@ static void test_sjshape_opt64a_and_table_helpers(void)
           "SetSphere stays fast on shaped safe entity 2001 with zero Lua re-entry");
 
     /* Entities 2002..2005 MUST ALL block skip and deopt (-1) cleanly! */
-    *(void **)(comp + 0x78) = body;
+    *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = body;
     *(void **)(body + 0xc8) = NULL;
     *(uint32_t *)(ent + 0x08) = 2002u; /* shaped inst.components -> WakeMT component */
     CHECK(sj_srv_ut_phys_can_skip_wake_readonly(comp) == 0,
@@ -778,7 +794,7 @@ static void test_sjshape_opt64a_and_table_helpers(void)
     sj_srv_ut_call_phys_update_active_hook(comp, 1u);
     CHECK(g_sb_orig_upd_lua_wakes == 1,
           "UpdateActiveState forwards notify_lua=1 for shaped inst.components WakeMT");
-    *(void **)(comp + 0x78) = NULL;
+    *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = NULL;
     CHECK(sj_srv_ut_dir_phys_set_sphere(proxy, 1.0) == -1 && g_sb_set_shape_calls == 1,
           "SetSphere deopts (-1) for shaped inst.components WakeMT");
 
@@ -970,7 +986,7 @@ static void test_starvejit_n_fol_stop_and_starvejit_31_guards(void)
   void *fake_vtbl[8];
   S31FakeComp c_low, c_mid, c_waker, c_hi;
   void *comp_arr[4];
-  uint8_t proxy[0x30], parent_proxy[0x30], comp[0x100], tr[0x80];
+  uint8_t proxy[0x30], parent_proxy[0x30], comp[0x120], tr[0x80];
   uint8_t ent[0x240], parent_ent[0x240], child_ent[0x240];
   uint8_t sim[0x100], em[0x280], gs[0x40], body[0x120];
   void *plat_kids[2];
@@ -1158,7 +1174,7 @@ static void test_starvejit_n_fol_stop_and_starvejit_31_guards(void)
   memset(sim, 0, sizeof(sim));
   memset(em, 0, sizeof(em));
   *(void **)(tr + 0x18) = ent;
-  *(void **)(comp + 0x28) = tr;
+  *(void **)(comp + SJ_PHYS_WIN_OFF_TRANSFORM) = tr;
   *(void **)(ent + 0xf0) = sim;
   *(void **)(sim + 0x78) = em;
   ent[0x1c9] = 1; /* registered */
@@ -1315,9 +1331,9 @@ static void test_starvejit_n_fol_stop_and_starvejit_31_guards(void)
       memset(ent, 0, sizeof(ent));
       memset(sim, 0, sizeof(sim));
       memset(body, 0, sizeof(body));
-      *(void **)(comp + 0x18) = ent;
-      *(void **)(comp + 0x78) = body;
-      comp[0xa4] = 1; /* active */
+      *(void **)(comp + SJ_PHYS_WIN_OFF_OWNER_ENT) = ent;
+      *(void **)(comp + SJ_PHYS_WIN_OFF_BODY) = body;
+      comp[SJ_PHYS_WIN_OFF_ACTIVE] = 1; /* active */
       *(uint32_t *)(ent + 0x08) = 77u;
       *(void **)(ent + 0xf0) = sim;
       *(void **)(sim + 0xb0) = L;

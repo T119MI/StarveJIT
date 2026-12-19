@@ -172,9 +172,15 @@ static int install_opt_bullet_mt(int ok_bullet_narrow, int num_threads,
   static const uint8_t p_near[8] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56
   };
+#if SJ_DST_TARGET_BUILD_NUM >= 768513
+  static const uint8_t p_mres[8] = {
+    0xf3,0x0f,0x1e,0xfa, 0x48,0x8d,0x05,0x05
+  };
+#else
   static const uint8_t p_mres[8] = {
     0xf3,0x0f,0x1e,0xfa, 0x48,0x8d,0x05,0x35
   };
+#endif
   /* 0x3829b0: endbr64; push r15 (6B stolen) */
   static const uint8_t p_bpi[16] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x49,0x89,0xf4,0x55
@@ -182,12 +188,21 @@ static int install_opt_bullet_mt(int ok_bullet_narrow, int num_threads,
   static const uint8_t p_bi[8] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x49,0x89
   };
+#if SJ_DST_TARGET_BUILD_NUM >= 768513
+  static const uint8_t p_sctor[8] = {
+    0xf3,0x0f,0x1e,0xfa, 0x48,0x8d,0x05,0x0d
+  };
+  static const uint8_t p_sdtor[8] = {
+    0xf3,0x0f,0x1e,0xfa, 0x48,0x8d,0x05,0x4d
+  };
+#else
   static const uint8_t p_sctor[8] = {
     0xf3,0x0f,0x1e,0xfa, 0x48,0x8d,0x05,0x3d
   };
   static const uint8_t p_sdtor[8] = {
     0xf3,0x0f,0x1e,0xfa, 0x48,0x8d,0x05,0x7d
   };
+#endif
   static const uint8_t p_sg[8] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x49,0x89
   };
@@ -870,12 +885,12 @@ static int sj_phys_update_proxy_inplace_r30(uint8_t *comp, uint8_t *body,
   if (!g_opt_phys_mask_inplace_r30 || !stays_in_world ||
       !g_orig_bt_add_pair || !g_orig_bt_rem_pair)
     return 0;
-  if (*(void *const *)(comp + 0x90) != NULL)
+  if (*(void *const *)(comp + SJ_PHYS_LIN_OFF_SEC_WORLD_OBJ) != NULL)
     return 0; /* mConstraint present -> stock path */
   if ((*(const int32_t *)(body + 0xe0) & 1) != 0)
     return 0; /* CF_STATIC_OBJECT -> stock path */
 
-  pw = *(uint8_t **)(comp + 0x40);
+  pw = *(uint8_t **)(comp + SJ_PHYS_LIN_OFF_WORLD);
   if (!pw) return 0;
   dw = *(uint8_t **)(pw + 0x30);
   if (!dw) return 0;
@@ -894,9 +909,9 @@ static int sj_phys_update_proxy_inplace_r30(uint8_t *comp, uint8_t *body,
 
   old_grp = *(const int16_t *)(proxy + 0x08);
   old_msk = *(const int16_t *)(proxy + 0x0a);
-  new_grp = *(const int16_t *)(comp + 0xb0);
-  new_msk = (int16_t)((uint16_t)(*(const int16_t *)(comp + 0xac)) &
-                      (uint16_t)(*(const int16_t *)(comp + 0xae)));
+  new_grp = *(const int16_t *)(comp + SJ_PHYS_LIN_OFF_CGROUP);
+  new_msk = (int16_t)((uint16_t)(*(const int16_t *)(comp + SJ_PHYS_LIN_OFF_CMASK)) &
+                      (uint16_t)(*(const int16_t *)(comp + SJ_PHYS_LIN_OFF_LOCAL_CMASK)));
 
   *(int16_t *)(proxy + 0x08) = new_grp;
   *(int16_t *)(proxy + 0x0a) = new_msk;
@@ -1011,7 +1026,7 @@ static int sj_phys_update_proxy_inplace_r30(uint8_t *comp, uint8_t *body,
 static inline void sj_phys_apply_filter_change_r30(uint8_t *comp)
 {
   typedef void (*phys_world_fn)(void *comp);
-  uint8_t *body = *(uint8_t **)(comp + 0x78);
+  uint8_t *body = *(uint8_t **)(comp + SJ_PHYS_LIN_OFF_BODY);
   uint8_t *proxy;
   uint8_t *ent;
   int stays;
@@ -1019,11 +1034,11 @@ static inline void sj_phys_apply_filter_change_r30(uint8_t *comp)
   if (!body) return;
   proxy = *(uint8_t **)(body + 0xc0);
   if (!proxy) return;
-  ent = *(uint8_t **)(comp + 0x18);
+  ent = *(uint8_t **)(comp + SJ_PHYS_LIN_OFF_OWNER_ENT);
   stays = (ent &&
-           (*(const uint16_t *)(comp + 0xa6) != 0u ||
+           (*(const uint16_t *)(comp + SJ_PHYS_LIN_OFF_WAKE_CNT) != 0u ||
             ent[0x1ac] == 0u ||
-            comp[0xa5] != 0u) &&
+            comp[SJ_PHYS_LIN_OFF_KEEP_ON_SLEEP] != 0u) &&
            *(void *const *)(ent + 0x88) == NULL) ? 1 : 0;
 
   if (sj_phys_update_proxy_inplace_r30(comp, body, proxy, stays))
@@ -1037,42 +1052,48 @@ static inline void sj_phys_apply_filter_change_r30(uint8_t *comp)
 static void sj_phys_set_collision_mask_hook_r30(void *comp_ptr, int16_t mask)
 {
   uint8_t *comp = (uint8_t *)comp_ptr;
-  if (*(const int16_t *)(comp + 0xac) == mask)
+  if (*(const int16_t *)(comp + SJ_PHYS_LIN_OFF_CMASK) == mask)
     return;
-  *(uint16_t *)(comp + 0xb4) |= 0x4u;
-  *(int16_t *)(comp + 0xac) = mask;
+  *(uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS) |= 0x4u;
+  *(int16_t *)(comp + SJ_PHYS_LIN_OFF_CMASK) = mask;
   sj_phys_apply_filter_change_r30(comp);
 }
 
 static void sj_phys_set_collides_mask_hook_r30(void *comp_ptr, int16_t mask)
 {
   uint8_t *comp = (uint8_t *)comp_ptr;
-  if (*(const int16_t *)(comp + 0xae) == mask)
+  if (*(const int16_t *)(comp + SJ_PHYS_LIN_OFF_LOCAL_CMASK) == mask)
     return;
-  *(int16_t *)(comp + 0xae) = mask;
+  *(int16_t *)(comp + SJ_PHYS_LIN_OFF_LOCAL_CMASK) = mask;
   sj_phys_apply_filter_change_r30(comp);
 }
 
 static void sj_phys_set_collision_group_hook_r30(void *comp_ptr, int16_t grp)
 {
   uint8_t *comp = (uint8_t *)comp_ptr;
-  if (*(const int16_t *)(comp + 0xb0) == grp)
+  if (*(const int16_t *)(comp + SJ_PHYS_LIN_OFF_CGROUP) == grp)
     return;
-  *(uint16_t *)(comp + 0xb4) |= 0x8u;
-  *(int16_t *)(comp + 0xb0) = grp;
+  *(uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS) |= 0x8u;
+  *(int16_t *)(comp + SJ_PHYS_LIN_OFF_CGROUP) = grp;
   sj_phys_apply_filter_change_r30(comp);
 }
 
 static int install_opt_phys_mask_inplace_r30(void)
 {
   static const uint8_t p_mask[13] = {
-    0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,0xac,0x00,0x00,0x00, 0x74,0x73
+    0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_CMASK,0x00,0x00,0x00, 0x74,0x73
   };
+#if SJ_DST_TARGET_BUILD_NUM >= 768513
   static const uint8_t p_coll[13] = {
-    0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,0xae,0x00,0x00,0x00, 0x74,0x63
+    0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_LOCAL_CMASK,0x00,0x00,0x00, 0x74,0x6b
   };
+#else
+  static const uint8_t p_coll[13] = {
+    0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_LOCAL_CMASK,0x00,0x00,0x00, 0x74,0x63
+  };
+#endif
   static const uint8_t p_grp[13] = {
-    0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,0xb0,0x00,0x00,0x00, 0x74,0x73
+    0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_CGROUP,0x00,0x00,0x00, 0x74,0x73
   };
   static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
   int ok = 0;

@@ -31,7 +31,7 @@ static const uint8_t strfmt_map[('x'-'A')+1] = {
   0,STRFMT_O,STRFMT_P,STRFMT_Q,0,STRFMT_S,0,STRFMT_U,0,0,STRFMT_X
 };
 
-SFormat LJ_FASTCALL lj_strfmt_parse(FormatState *fs)
+SFormat LJ_FASTCALL lj_strfmt_parse(FormatState *fs, int lua51)
 {
   const uint8_t *p = fs->p, *e = fs->e;
   fs->str = (const char *)p;
@@ -54,6 +54,7 @@ SFormat LJ_FASTCALL lj_strfmt_parse(FormatState *fs)
 	  else if (*p == '#') sf |= STRFMT_F_ALT;
 	  else break;
 	}
+        if (lua51 && p - (const uint8_t *)fs->str > 6) return STRFMT_FLAGS;
 	if ((uint32_t)*p - '0' < 10) {  /* Parse width. */
 	  uint32_t width = (uint32_t)*p++ - '0';
 	  if ((uint32_t)*p - '0' < 10)
@@ -70,11 +71,12 @@ SFormat LJ_FASTCALL lj_strfmt_parse(FormatState *fs)
 	  }
 	  sf |= ((prec+1) << STRFMT_SH_PREC);
 	}
+        if (lua51 && lj_char_isdigit(*p)) return STRFMT_WIDTHERR;
 	/* Parse conversion. */
 	c = (uint32_t)*p - 'A';
 	if (LJ_LIKELY(c <= (uint32_t)('x' - 'A'))) {
 	  uint32_t sx = strfmt_map[c];
-	  if (sx) {
+	  if (sx && !(lua51 && (sx == STRFMT_A || sx == STRFMT_P || *p == 'F'))) {
 	    fs->p = p+1;
 	    return (sf | sx | ((c & 0x20) ? 0 : STRFMT_F_UPPER));
 	  }
@@ -214,17 +216,14 @@ static SBuf *strfmt_putquotedlen(SBuf *sb, const char *s, MSize len)
     char *w = lj_buf_more(sb, 4);
     if (c == '"' || c == '\\' || c == '\n') {
       *w++ = '\\';
-    } else if (lj_char_iscntrl(c)) {  /* This can only be 0-31 or 127. */
-      uint32_t d;
+    } else if (c == '\r') {
       *w++ = '\\';
-      if (c >= 100 || lj_char_isdigit((uint8_t)*s)) {
-	*w++ = (char)('0'+(c >= 100)); if (c >= 100) c -= 100;
-	goto tens;
-      } else if (c >= 10) {
-      tens:
-	d = (c * 205) >> 11; c -= d * 10; *w++ = (char)('0'+d);
-      }
-      c += '0';
+      c = 'r';
+    } else if (c == 0) {
+      *w++ = '\\';
+      *w++ = '0';
+      *w++ = '0';
+      c = '0';
     }
     *w++ = (char)c;
     sb->w = w;
@@ -247,9 +246,13 @@ SBuf *lj_strfmt_putfchar(SBuf *sb, SFormat sf, int32_t c)
 {
   MSize width = STRFMT_WIDTH(sf);
   char *w = lj_buf_more(sb, width > 1 ? width : 1);
-  if ((sf & STRFMT_F_LEFT)) *w++ = (char)c;
+  /* 5.1 formats into a C string, then appends it up to the first NUL. */
+  if (sf & STRFMT_F_LEFT) {
+    if (!(uint8_t)c) return sb;
+    *w++ = (char)c;
+  }
   while (width-- > 1) *w++ = ' ';
-  if (!(sf & STRFMT_F_LEFT)) *w++ = (char)c;
+  if (!(sf & STRFMT_F_LEFT) && (uint8_t)c) *w++ = (char)c;
   sb->w = w;
   return sb;
 }
@@ -259,7 +262,14 @@ static SBuf *strfmt_putfstrlen(SBuf *sb, SFormat sf, const char *s, MSize len)
 {
   MSize width = STRFMT_WIDTH(sf);
   char *w;
+  const char *nul;
+  /* Stock bypasses sprintf for long unbounded strings, preserving NULs.
+  ** Otherwise precision limits how far the formatted C string can extend. */
+  if (len >= 100 && STRFMT_PREC(sf) == ~0u)
+    return lj_buf_putmem(sb, s, len);
   if (len > STRFMT_PREC(sf)) len = STRFMT_PREC(sf);
+  nul = (const char *)memchr(s, 0, len);
+  if (nul) len = (MSize)(nul - s);
   w = lj_buf_more(sb, width > len ? width : len);
   if ((sf & STRFMT_F_LEFT)) w = lj_buf_wmem(w, s, len);
   while (width-- > len) *w++ = ' ';
@@ -351,17 +361,29 @@ SBuf *lj_strfmt_putfxint(SBuf *sb, SFormat sf, uint64_t k)
 /* Add number formatted as signed integer to buffer. */
 SBuf *lj_strfmt_putfnum_int(SBuf *sb, SFormat sf, lua_Number n)
 {
+#if defined(STARVEJIT) && LJ_ABI_WIN
+  int32_t k = (int32_t)n;
+  if (sf == STRFMT_INT)
+    return lj_strfmt_putint(sb, k);
+  else
+    return lj_strfmt_putfxint(sb, sf, (uint64_t)(int64_t)k);
+#else
   int64_t k = lj_num2i64(n);
   if (checki32(k) && sf == STRFMT_INT)
     return lj_strfmt_putint(sb, (int32_t)k);  /* Shortcut for plain %d. */
   else
     return lj_strfmt_putfxint(sb, sf, (uint64_t)k);
+#endif
 }
 
 /* Add number formatted as unsigned integer to buffer. */
 SBuf *lj_strfmt_putfnum_uint(SBuf *sb, SFormat sf, lua_Number n)
 {
+#if defined(STARVEJIT) && LJ_ABI_WIN
+  return lj_strfmt_putfxint(sb, sf, (uint64_t)(uint32_t)lj_num2i64(n));
+#else
   return lj_strfmt_putfxint(sb, sf, lj_num2u64(n));
+#endif
 }
 
 /* Format stack arguments to buffer. */
@@ -372,12 +394,19 @@ int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
   FormatState fs;
   SFormat sf;
   lj_strfmt_init(&fs, strdata(fmt), fmt->len);
-  while ((sf = lj_strfmt_parse(&fs)) != STRFMT_EOF) {
+  while ((sf = lj_strfmt_parse(&fs, 1)) != STRFMT_EOF) {
     if (sf == STRFMT_LIT) {
       lj_buf_putmem(sb, fs.str, fs.len);
+    } else if (sf == STRFMT_FLAGS) {
+      lj_err_caller(L, LJ_ERR_STRFLAGS);
+    } else if (sf == STRFMT_WIDTHERR) {
+      lj_err_caller(L, LJ_ERR_STRWIDTH);
     } else if (sf == STRFMT_ERR) {
-      lj_err_callerv(L, LJ_ERR_STRFMT,
-		     strdata(lj_str_new(L, fs.str, fs.len)));
+      char opt[3] = {'%', 0, 0};
+      const char *q = fs.str + 1;
+      while (q < fs.str + fs.len && strchr("-+ #.0123456789", *q)) q++;
+      if (q < fs.str + fs.len) opt[1] = *q;
+      lj_err_callerv(L, LJ_ERR_STRFMT, opt);
     } else {
       TValue *o = &L->base[arg++];
       if (arg > narg)
@@ -405,7 +434,11 @@ int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
 	break;
       case STRFMT_UINT:
 	if (tvisint(o)) {
+#if defined(STARVEJIT) && LJ_ABI_WIN
+	  lj_strfmt_putfxint(sb, sf, (uint64_t)(uint32_t)intV(o));
+#else
 	  lj_strfmt_putfxint(sb, sf, intV(o));
+#endif
 	  break;
 	}
 #if LJ_HASFFI
@@ -479,7 +512,7 @@ int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
 	break;
 	}
       case STRFMT_CHAR:
-	lj_strfmt_putfchar(sb, sf, lj_lib_checkint(L, arg));
+	lj_strfmt_putfchar(sb, sf, (int32_t)lj_num2i64(lj_lib_checknum(L, arg)));
 	break;
       case STRFMT_PTR:  /* No formatting. */
 	lj_strfmt_putptr(sb, lj_obj_ptr(G(L), o));
@@ -567,7 +600,7 @@ const char *lj_strfmt_pushvf(lua_State *L, const char *fmt, va_list argp)
   SFormat sf;
   GCstr *str;
   lj_strfmt_init(&fs, fmt, (MSize)strlen(fmt));
-  while ((sf = lj_strfmt_parse(&fs)) != STRFMT_EOF) {
+  while ((sf = lj_strfmt_parse(&fs, 0)) != STRFMT_EOF) {
     switch (STRFMT_TYPE(sf)) {
     case STRFMT_LIT:
       lj_buf_putmem(sb, fs.str, fs.len);

@@ -1858,16 +1858,25 @@ static void *sj_ent_find_comp_by_tid_r26(void *ent_ptr, uint32_t target_tid)
 
 static int install_opt_spawn_r26(void)
 {
-  /* 69E-1: 0x1b0687: call 0x324110 (operator delete inside Luna<EntityProxy>::gc_T) */
-  static const uint8_t p_ep_del[5] = { 0xe8,0x84,0x3a,0x17,0x00 };
-  /* 69E-2a: 0x12843a: call 0x324080 (operator new(0x50) inside cPhysicsComponent::OnAttach) */
-  static const uint8_t p_tm_new[5] = { 0xe8,0x41,0xbc,0x1f,0x00 };
-  /* 69E-2b: 0x0b2ef7..0x0b2f07 (16B): cAnimStateComponent::OnAttach UITransform search */
+  static const uint8_t p_ep_del[5] = {
+    0xe8, SJ_REL32_BYTES(DST_OFF_OP_DELETE, DST_OFF_ENT_PROXY_GC_DEL_CALL + 5UL)
+  };
+  static const uint8_t p_tm_new[5] = {
+    0xe8, SJ_REL32_BYTES(DST_OFF_OP_NEW, DST_OFF_PHYS_TMOTION_NEW_CALL + 5UL)
+  };
+#if SJ_DST_TARGET_BUILD_NUM >= 768513
+  static const uint8_t p_anim_find[16] = {
+    0xe8,0xf4,0x91,0x09,0x00,
+    0x49,0x8b,0xaf,0xd0,0x00,0x00,0x00,
+    0x89,0x44,0x24,0x0c
+  };
+#else
   static const uint8_t p_anim_find[16] = {
     0xe8,0xa4,0x73,0x09,0x00,
     0x49,0x8b,0xaf,0xd0,0x00,0x00,0x00,
     0x89,0x44,0x24,0x0c
   };
+#endif
   void *old_tm_dtor = NULL;
   int ok = 0;
 

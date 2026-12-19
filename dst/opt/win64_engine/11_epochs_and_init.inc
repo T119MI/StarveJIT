@@ -138,11 +138,10 @@ int sj_dst_opt_win64_server_rm3_deref_hooks_active(void)
   return g_srv_opt31_deref_hooked;
 }
 
-void sj_dst_opt_win64_engine_init(uintptr_t exe_base, uint32_t timestamp,
-                                  int is_client, lua_State *L_or_null,
-                                  sj_dst_opt_srv_log_fn log_fn)
+static void sj_dst_opt_win64_engine_init_with_rvas(
+    uintptr_t exe_base, const SjWin64EngineRvas *R, lua_State *L_or_null,
+    sj_dst_opt_srv_log_fn log_fn)
 {
-  const SjWin64EngineRvas *R;
   int want_bullet, want_slab, want_jit_reset, want_mat4, want_strhash;
   int want_postupd, want_getent, want_spatial, want_luna, want_direct, want_loadlua;
   int want_anim_cache, want_proxies, want_rm3, want_rm3_v3, want_rm3_full, want_em_upd, want_nv_fast;
@@ -160,7 +159,6 @@ void sj_dst_opt_win64_engine_init(uintptr_t exe_base, uint32_t timestamp,
   int opt31_preser = 0;
   const char *sub_env;
 
-  R = sj_dst_win64_rvas_for_timestamp(timestamp, is_client ? 1 : 0);
   if (!exe_base || !R)
     return;
 
@@ -366,6 +364,25 @@ void sj_dst_opt_win64_engine_init(uintptr_t exe_base, uint32_t timestamp,
   }
 }
 
+void sj_dst_opt_win64_engine_init_pe(uintptr_t exe_base, uint32_t timestamp,
+                                     uint32_t size_of_image, uintptr_t entry_point,
+                                     int is_client, lua_State *L_or_null,
+                                     sj_dst_opt_srv_log_fn log_fn)
+{
+  const SjWin64EngineRvas *R = sj_dst_win64_rvas_for_pe(
+      timestamp, size_of_image, entry_point, is_client ? 1 : 0);
+  sj_dst_opt_win64_engine_init_with_rvas(exe_base, R, L_or_null, log_fn);
+}
+
+void sj_dst_opt_win64_engine_init(uintptr_t exe_base, uint32_t timestamp,
+                                  int is_client, lua_State *L_or_null,
+                                  sj_dst_opt_srv_log_fn log_fn)
+{
+  const SjWin64EngineRvas *R = sj_dst_win64_rvas_for_timestamp(
+      timestamp, is_client ? 1 : 0);
+  sj_dst_opt_win64_engine_init_with_rvas(exe_base, R, L_or_null, log_fn);
+}
+
 #ifdef STARVEJIT_WIN64_SRV_UNIT_TEST
 static SjWin64EngineRvas g_srv_ut_mock_rvas;
 
@@ -375,7 +392,7 @@ SJ_SRV_API void sj_srv_ut_setup_phys_mocks(const SjSrvUtPhysMockFns *fns)
   g_srv_phys_suppress_wake_lua = 0;
   g_srv_phys_in_direct_bridge = 0;
   if (!fns) {
-    g_srv_rvas = &g_sj_win64_rvas_srv_765779;
+    g_srv_rvas = &g_sj_win64_rvas_srv_active;
     g_srv_base = 0;
     g_orig_srv_phys_update_active = NULL;
     g_srv_phys_update_active_hooked = 0;
@@ -694,12 +711,24 @@ SJ_SRV_API int sj_srv_ut_luna_thunk_sim(lua_State *L)
 {
   return sj_srv_luna_thunk_dispatch(L, SJ_WIN64_LUNA_SIM);
 }
+
+SJ_SRV_API int32_t sj_srv_ut_dir_tr_get_rot(void *proxy, double *out,
+                                            const float *deg2rad_ptr)
+{
+  int32_t rc;
+  g_srv_ut_mock_rvas.direct.const_deg2rad = (uintptr_t)deg2rad_ptr;
+  g_srv_rvas = &g_srv_ut_mock_rvas;
+  g_srv_base = 0;
+  rc = sj_srv_dir_tr_get_rot(proxy, out);
+  g_srv_rvas = &g_sj_win64_rvas_srv_active;
+  return rc;
+}
 #endif /* STARVEJIT_WIN64_SRV_UNIT_TEST */
 
 void sj_dst_opt_win64_server_init(uintptr_t exe_base, uint32_t timestamp,
                                   lua_State *L_or_null,
                                   sj_dst_opt_srv_log_fn log_fn)
 {
-  int is_client = (timestamp == SJ_DST_WIN64_CLI_TIMESTAMP_765779) ? 1 : 0;
+  int is_client = (timestamp == SJ_DST_WIN64_CLI_TIMESTAMP_ACTIVE) ? 1 : 0;
   sj_dst_opt_win64_engine_init(exe_base, timestamp, is_client, L_or_null, log_fn);
 }

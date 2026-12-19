@@ -6,7 +6,7 @@
 **   - Opt 30: O(1) RakNet::NetworkIDManager hash map & GetNewNetworkID
 **             (monotonic, wrap-around, custom IDs, remove/reuse, 25K scale)
 **   - Opt 31: Incremental NetVar dirty-event list (no O(V^2) rebuild),
-**             early no-listener skip decision, and wake budget 40
+**             early no-listener skip decision
 **   - Opt 32: Fast cEntity::CreateSceneNode "ENT_%u" SDBM hash kernel
 */
 
@@ -240,7 +240,6 @@ static void test_opt30_netid_manager(void)
 
 /* =========================================================================
 ** Test 3: Opt 31 — Incremental NetVar Dirty-Event List, No-Listener Skip,
-**         and Default Wake Budget 40
 ** ========================================================================= */
 typedef struct FakeRbNode {
   int32_t color;
@@ -253,7 +252,7 @@ typedef struct FakeRbNode {
   uint8_t *val;
 } FakeRbNode;
 
-static void test_opt31_netvar_evfast_and_wake_budget(void)
+static void test_opt31_netvar_evfast(void)
 {
   /* 1. Preserve R4 RAM shrink invariant: sizeof(SjEntNetCache) <= 200 bytes! */
   assert(sizeof(SjEntNetCache) <= 200u);
@@ -363,45 +362,7 @@ static void test_opt31_netvar_evfast_and_wake_budget(void)
   assert(sj_push_all_events_skip_decide(1, 0, 0) == 0);
   assert(sj_push_all_events_skip_decide(1, 0, -1) == 0);
 
-  /* 4. Tuned default wake budget = 40 (820 mobs drain in 20 frames < 30f brain period). */
-  assert(SJ_WAKE_BUDGET_DEFAULT == 40);
-  {
-    SjWakeFifo q;
-    int sim_dummy = 0;
-    int fired = 0, frames = 0;
-    uint32_t g;
-    int i;
-
-    sj_wake_fifo_init(&q, SJ_WAKE_BUDGET_DEFAULT);
-    assert(q.budget == 40);
-    sj_wake_fifo_on_frame_begin(&q, &sim_dummy);
-    for (i = 0; i < 820; i++) {
-      int defer = sj_wake_fifo_on_wake(&q, &sim_dummy, (uint32_t)(10000 + i), 1, 0);
-      if (i < 40) {
-        assert(defer == 0);
-        fired++;
-      } else {
-        assert(defer == 1);
-      }
-    }
-    assert(fired == 40);
-    assert(q.map_size == 780u);
-    while (q.map_size > 0) {
-      int drained = 0;
-      sj_wake_fifo_on_frame_begin(&q, &sim_dummy);
-      while (drained < q.budget && sj_wake_fifo_pop(&q, &g)) {
-        drained++;
-        fired++;
-      }
-      frames++;
-      assert(frames < 30); /* Must complete before 30-frame 1.0s brain period! */
-    }
-    assert(fired == 820);
-    assert(frames == 20); /* ceil(780 / 40) = 20 frames */
-    sj_wake_fifo_free(&q);
-  }
-
-  printf("  [PASS] test_opt31_netvar_evfast_and_wake_budget\n");
+  printf("  [PASS] test_opt31_netvar_evfast\n");
 }
 
 /* =========================================================================
@@ -435,7 +396,7 @@ int main(void)
   printf("Running StarveJIT Linux Server Engine Opt R7 unit tests...\n");
   test_opt29_cnode_child_index();
   test_opt30_netid_manager();
-  test_opt31_netvar_evfast_and_wake_budget();
+  test_opt31_netvar_evfast();
   test_opt32_ent_guid_hash();
   printf("All R7 tests PASSED!\n");
   return 0;

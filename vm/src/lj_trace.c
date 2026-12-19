@@ -70,16 +70,18 @@ void lj_trace_err_info(jit_State *J, TraceError e)
 /* Find a free trace number. */
 static TraceNo trace_findfree(jit_State *J)
 {
-  MSize osz, lim;
+  MSize osz = J->sizetrace, lim = (MSize)J->param[JIT_P_maxtrace] + 1;
+  MSize end;
+  if (lim < 2) lim = 2; else if (lim > 65535) lim = 65535;
+  /* opt.start can lower maxtrace after the backing vector grew. Keep
+  ** allocated storage for later reuse, but honor the new limit now. */
+  end = osz < lim ? osz : lim;
   if (J->freetrace == 0)
     J->freetrace = 1;
-  for (; J->freetrace < J->sizetrace; J->freetrace++)
+  for (; J->freetrace < end; J->freetrace++)
     if (traceref(J, J->freetrace) == NULL)
       return J->freetrace++;
   /* Need to grow trace array. */
-  lim = (MSize)J->param[JIT_P_maxtrace] + 1;
-  if (lim < 2) lim = 2; else if (lim > 65535) lim = 65535;
-  osz = J->sizetrace;
   if (osz >= lim)
     return 0;  /* Too many traces. */
   lj_mem_growvec(J->L, J->trace, J->sizetrace, lim, GCRef);
@@ -2516,8 +2518,7 @@ static int trace_downrec(jit_State *J)
     return 0;  /* NYI: down-recursion with RETM. */
   J->parent = 0;
   J->exitno = 0;
-  J->state = LJ_TRACE_RECORD;
-  trace_start(J);
+  J->state = LJ_TRACE_START;
   return 1;
 }
 
@@ -2696,7 +2697,6 @@ static TValue *trace_state(lua_State *L, lua_CFunction dummy, void *ud)
   jit_State *J = (jit_State *)ud;
   UNUSED(dummy);
   do {
-  retry:
     switch (J->state) {
     case LJ_TRACE_START:
       J->state = LJ_TRACE_RECORD;  /* trace_start() may change state. */
@@ -2786,7 +2786,7 @@ static TValue *trace_state(lua_State *L, lua_CFunction dummy, void *ud)
     case LJ_TRACE_ERR:
       trace_pendpatch(J, 1);
       if (trace_abort(J))
-	goto retry;
+	return NULL;  /* Retry with a fresh protected stack boundary. */
       setvmstate(J2G(J), INTERP);
       J->state = LJ_TRACE_IDLE;
       lj_dispatch_update(J2G(J), 0);
@@ -2818,8 +2818,13 @@ void lj_trace_ins(jit_State *J, const BCIns *pc)
   J->pc = pc;
   J->fn = curr_func(J->L);
   J->pt = isluafunc(J->fn) ? funcproto(J->fn) : NULL;
-  while (lj_vm_cpcall(J->L, NULL, (void *)J, trace_state) != 0)
-    J->state = LJ_TRACE_ERR;
+  /* The protected call that consumes an error saved a top including the
+  ** error object. Retrying assembly inside it would restore that stale
+  ** top on a second MCODELM, leaking an argument into the running call. */
+  do {
+    if (lj_vm_cpcall(J->L, NULL, (void *)J, trace_state) != 0)
+      J->state = LJ_TRACE_ERR;
+  } while (J->state > LJ_TRACE_RECORD);
 #ifdef STARVEJIT
   if (sj_t0 != 0) {
     uint64_t sj_t1 = sj_prof_wall_ns();
@@ -3467,7 +3472,7 @@ int LJ_FASTCALL lj_trace_exit(jit_State *J, void *exptr)
   switch (bc_op(*pc)) {
   case BC_CALLM: case BC_CALLMT:
     return (int)((BCReg)(L->top - L->base) - bc_a(*pc) - bc_c(*pc) - LJ_FR2);
-  case BC_RETM:
+  case BC_FR2: case BC_RETM:
     return (int)((BCReg)(L->top - L->base) + 1 - bc_a(*pc) - bc_d(*pc));
   case BC_TSETM:
     return (int)((BCReg)(L->top - L->base) + 1 - bc_a(*pc));

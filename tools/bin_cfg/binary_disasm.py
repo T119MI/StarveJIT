@@ -70,7 +70,8 @@ class BinaryImage:
         self.sleep_init_fns: Set[int] = set()
 
         # Symbols (for DLL/SO Check B)
-        self.sym_to_rva: Dict[str, int] = {}
+        # Version-specific translation units can define the same local symbol.
+        self.sym_to_rvas: Dict[str, Set[int]] = collections.defaultdict(set)
         self.rva_to_sym: Dict[int, str] = {}
         self.plt_rva_to_name: Dict[int, str] = {}
 
@@ -275,7 +276,7 @@ class BinaryImage:
                     continue
                 rva = va - self.img_base
                 sym = parts[2]
-                self.sym_to_rva[sym] = rva
+                self.sym_to_rvas[sym].add(rva)
                 if rva not in self.rva_to_sym:
                     self.rva_to_sym[rva] = sym
 
@@ -515,6 +516,7 @@ class BinaryImage:
     def discover_component_vtables(
         self,
         win64_anchors: Optional[Tuple[int, int, int]] = None,
+        linux_anchors: Optional[Dict[int, int]] = None,
     ) -> None:
         """
         Discover all concrete cEntityComponent vtables automatically:
@@ -565,16 +567,19 @@ class BinaryImage:
                 r_offset, r_info, r_addend = struct.unpack_from("<QQq", self.data, pos)
                 if (r_info & 0xFFFFFFFF) == 8:  # R_X86_64_RELATIVE
                     rel_map[r_offset] = r_addend
+            anchors = linux_anchors or {
+                0x70: 0x6EA00,
+                0x78: 0x6EA10,
+                0x80: 0x6EA20,
+                0x88: 0x6EA40,
+            }
+            val_to_slots: Dict[int, List[int]] = {}
+            for slot_off, fn_rva in anchors.items():
+                val_to_slots.setdefault(fn_rva, []).append(slot_off)
             cands: Set[int] = set()
             for addr, val in rel_map.items():
-                if val == 0x6EA10:
-                    cands.add(addr - 0x78)
-                elif val == 0x6EA00:
-                    cands.add(addr - 0x70)
-                elif val == 0x6EA20:
-                    cands.add(addr - 0x80)
-                elif val == 0x6EA40:
-                    cands.add(addr - 0x88)
+                for slot_off in val_to_slots.get(val, ()):
+                    cands.add(addr - slot_off)
             vtbls = [
                 vb
                 for vb in sorted(cands)

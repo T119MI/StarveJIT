@@ -343,6 +343,15 @@ static int gc_traverse_tab(global_State *g, GCtab *t)
 {
   int weak = 0;
   GCtab *mt = tabref(t->metatable);
+#if defined(STARVEJIT) && LJ_GC64
+  /* Never change a slot while generated code may retain a pointer to it. */
+#if LJ_HASJIT
+  int retire = !tvref(g->jit_base) && !g->sj_ccall_depth &&
+               G2J(g)->state == LJ_TRACE_IDLE;
+#else
+  int retire = 1;
+#endif
+#endif
   if (mt) {
     cTValue *mode;
     gc_markobj(g, mt);
@@ -377,6 +386,10 @@ static int gc_traverse_tab(global_State *g, GCtab *t)
         TValue *tv = tvref(t->array);
         TValue *tvend = tv + nk;
         do {
+          /* Shape keys are rooted. Only rebuild their layout on major GC. */
+          if (tvisnil(tv) && retire && !(g->gc.genflags & LJ_GC_GEN_ACTIVE) &&
+              sj_tab_unshape_nothrow(mainthread(g), t))
+            goto hash;
           gc_marktv(g, tv);
         } while (++tv < tvend);
       }
@@ -391,6 +404,9 @@ static int gc_traverse_tab(global_State *g, GCtab *t)
 	gc_marktv(g, tv);
       } while (++tv < tvend);
     }
+#if defined(STARVEJIT) && LJ_GC64
+  hash:
+#endif
     if (t->hmask > 0) {
       Node *n = noderef(t->node);
       Node *nend = n + t->hmask + 1;
@@ -400,6 +416,13 @@ static int gc_traverse_tab(global_State *g, GCtab *t)
 	  gc_marktv(g, &n->key);
 	  gc_marktv(g, &n->val);
 	}
+#if defined(STARVEJIT) && LJ_GC64
+        /* A minor sweep can reuse a deleted string's address for a key
+        ** with a different hash. Retire the key before either sweep, or
+        ** keep the string alive while a trace can still use this slot. */
+        else if (retire) sj_tab_deadkey(&n->key);
+        else if (tvisstr(&n->key)) gc_mark_str(strV(&n->key));
+#endif
       } while (++n < nend);
     }
     return 0;
@@ -1188,6 +1211,9 @@ static void gc_clearweak(global_State *g, GCobj *o)
 	    udataV(&n->key)->marked |= LJ_GC_NOIMMFREE;
 	  }
 	}
+#if defined(STARVEJIT) && LJ_GC64
+        if (tvisnil(&n->val)) sj_tab_deadkey(&n->key);
+#endif
       }
     }
     o = gcref(t->gclist);

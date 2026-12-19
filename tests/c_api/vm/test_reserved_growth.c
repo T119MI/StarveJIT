@@ -26,12 +26,35 @@ static void same_order(lua_State *L)
   assert(lua_gettop(L) == 2);
 }
 
+static void sparse_growth(lua_State *L)
+{
+  const int slots[] = {1, 2, 5, 4};
+  int cap, i;
+  for (cap = 0; cap <= 5; cap++) {
+    int order = 0;
+    lua_createtable(L, cap, 0);
+    for (i = 0; i < 4; i++) {
+      lua_pushinteger(L, slots[i]);
+      lua_rawseti(L, -2, slots[i]);
+    }
+    assert(lua_objlen(L, -1) == 5);
+    lua_pushnil(L);
+    while (lua_next(L, -2)) {
+      order = order * 10 + (int)lua_tointeger(L, -2);
+      lua_pop(L, 1);
+    }
+    assert(order == 1245);
+    lua_pop(L, 1);
+  }
+}
+
 int main(void)
 {
   lua_State *L = luaL_newstate();
   GCtab *t;
   uint32_t i;
   assert(L);
+  sparse_growth(L);
   lua_newtable(L);
   t = lj_tab_new_reserved(L, 6);
   settabV(L, L->top, t);

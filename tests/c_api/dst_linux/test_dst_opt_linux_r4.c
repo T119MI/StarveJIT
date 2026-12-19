@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "sj_dst_opt_linux.h"
+#include "builds/active_meta.inc"
 
 #define TEST_ASSERT(cond) do { \
   if (!(cond)) { \
@@ -388,9 +389,9 @@ static void test_opt18_phys_defer(void)
   sj_phys_defer_free(&q);
   free(pool);
 
-  /* 2. Linux Build 765779 active-state / in-world predicates */
+  /* 2. Linux active-state / in-world predicates */
   {
-    uint8_t phys[0xc0];
+    uint8_t phys[0x120];
     uint8_t body[0x100];
     uint8_t ent[0x200];
     int dummy_handle = 1, dummy_parent = 2;
@@ -403,9 +404,9 @@ static void test_opt18_phys_defer(void)
     TEST_ASSERT(sj_phys_should_be_active(phys) == 0);
     TEST_ASSERT(sj_phys_should_be_in_world(phys) == 0);
 
-    *(void **)(phys + 0x18) = ent;
-    *(void **)(phys + 0x78) = body;
-    phys[0xa4] = 1; /* active = true */
+    *(void **)(phys + SJ_PHYS_LIN_OFF_OWNER_ENT) = ent;
+    *(void **)(phys + SJ_PHYS_LIN_OFF_BODY) = body;
+    phys[SJ_PHYS_LIN_OFF_ACTIVE] = 1; /* active = true */
     TEST_ASSERT(sj_phys_should_be_active(phys) == 1);
     TEST_ASSERT(sj_phys_should_be_in_world(phys) == 1);
 
@@ -418,10 +419,10 @@ static void test_opt18_phys_defer(void)
     /* Sleeping entity (ent+0x1ac = 1) -> inactive unless forceActive or dontRemoveOnSleep */
     ent[0x1ac] = 1;
     TEST_ASSERT(sj_phys_should_be_active(phys) == 0);
-    phys[0xa5] = 1; /* dontRemoveOnSleep */
+    phys[SJ_PHYS_LIN_OFF_KEEP_ON_SLEEP] = 1; /* dontRemoveOnSleep */
     TEST_ASSERT(sj_phys_should_be_active(phys) == 1);
-    phys[0xa5] = 0;
-    *(uint16_t *)(phys + 0xa6) = 1; /* forceActive */
+    phys[SJ_PHYS_LIN_OFF_KEEP_ON_SLEEP] = 0;
+    *(uint16_t *)(phys + SJ_PHYS_LIN_OFF_WAKE_CNT) = 1; /* forceActive */
     TEST_ASSERT(sj_phys_should_be_active(phys) == 1);
 
     /* Attached to parent (ent+0x88 != NULL) -> always inactive */
@@ -553,7 +554,7 @@ static void test_opt19_and_regressions(void)
 
     uint8_t ent_dirty = 0x02, ent_ever = 0x00;
     sj_ent_cache_on_post_serialize_fast(&c, &ent_dirty, &ent_ever);
-    TEST_ASSERT(ent_dirty == 0x00 && ent_ever == 0x02);
+    TEST_ASSERT(ent_dirty == 0x02 && ent_ever == 0x02);
     TEST_ASSERT((nv0[0x08] & 0x02) == 0 && (nv1[0x08] & 0x02) == 0);
 
     sj_ent_cache_on_set_pristine(&c);

@@ -33,6 +33,8 @@ def call(side, code):
 
 def stats(ms):
     ms = sorted(ms)
+    if not ms or any(not math.isfinite(value) or value < 0 for value in ms):
+        raise ValueError("Expected finite, nonnegative timing samples")
     return dict(
         n=len(ms),
         mean=round(statistics.mean(ms), 3),
@@ -54,9 +56,10 @@ def cleanup(recording, sides, clear):
 
 
 @contextmanager
-def capture_status(out, size, finish):
+def capture_status(out, size, finish, fixed_population=False):
     """Incomplete evidence stays excluded, even for SIGKILL or an engine crash."""
-    status = {"workload": size, "state": "running", "version": 2}
+    status = {"workload": size, "state": "running", "version": 3,
+              "fixed_population": fixed_population}
     path = out / "capture.json"
 
     def save():
@@ -103,7 +106,7 @@ def watch_loss(spawn):
 
 
 def run(size, out, pigs=False, profile=False, network=False, visible=False, events=False,
-        sample_us=0, diagnose_loss=False):
+        sample_us=0, diagnose_loss=False, fixed_population=False):
     if sample_us and (not profile or sample_us < 100):
         raise ValueError("--sample-us requires --profile and at least 100 microseconds")
     if pigs and size != 1504:
@@ -121,7 +124,7 @@ def run(size, out, pigs=False, profile=False, network=False, visible=False, even
     out.mkdir(parents=True, exist_ok=False)
 
     def record(name, data):
-        (out / f"{name}.json").write_text(json.dumps(data, indent=2))
+        (out / f"{name}.json").write_text(json.dumps(data, indent=2, allow_nan=False))
         print(name, data, flush=True)
 
     def start():
@@ -169,9 +172,14 @@ def run(size, out, pigs=False, profile=False, network=False, visible=False, even
             # Keep potentially identifying log text in the original game logs.
             record("native-log-errors", len(native_log_errors(offsets)))
 
-    with capture_status(out, size, finish):
+    with capture_status(out, size, finish, fixed_population):
+        builds = {}
         for side in sides:
-            record(side + "-runtime", call(side, (SCRIPTS / "probe.lua").read_text()))
+            runtime = call(side, (SCRIPTS / "probe.lua").read_text())
+            record(side + "-runtime", runtime)
+            builds[side] = runtime["build"]
+        if builds["s"] != builds["c"]:
+            raise RuntimeError(f"Server and client DST builds differ: {builds}")
         call("c", "TheCamera:SetDistance(38) return TheCamera:GetDistance()")
         call("s", script("clear"))
         time.sleep(2)
@@ -182,11 +190,12 @@ def run(size, out, pigs=False, profile=False, network=False, visible=False, even
         spawn = spawn.replace(
             "math.randomseed", "local before=_sj_measure.clock()\nmath.randomseed", 1
         )
-        spawn = spawn.replace(
-            'rawset(_G, "_sj_s',
-            '_sj_measure.spawn=_sj_measure.clock()-before\nrawset(_G, "_sj_s',
-            1,
-        )
+        setup, marker, result = spawn.partition('rawset(_G, "_sj_s')
+        if not marker:
+            raise ValueError("Missing population publication in the stress script")
+        if fixed_population:
+            setup += (SCRIPTS / "fixed_population.lua").read_text() + "\n"
+        spawn = setup + "_sj_measure.spawn=_sj_measure.clock()-before\n" + marker + result
         if events:
             if call("s", (SCRIPTS / "events.lua").read_text()) is not True:
                 raise RuntimeError("Cannot start impact observer")
@@ -210,7 +219,8 @@ def run(size, out, pigs=False, profile=False, network=False, visible=False, even
                 )
                 ids["s"] = call("s", code.replace("__MATCH__", match))
                 record("ids", ids)
-                assert ids["s"] and sorted(ids["c"]) == sorted(ids["s"])
+                if not ids["s"] or sorted(ids["c"]) != sorted(ids["s"]):
+                    raise RuntimeError("Server and client pig IDs do not match")
             start()
         until = time.monotonic() + (20 if size == 1504 else 30)
         time.sleep(4)
@@ -244,7 +254,8 @@ def run(size, out, pigs=False, profile=False, network=False, visible=False, even
         if visible:
             counts = call("c", "return _sj_measure.visible_size()")
             record("visible", counts)
-            assert counts["frames"] == stops["c"]["frames"]
+            if counts["frames"] != stops["c"]["frames"]:
+                raise RuntimeError("Visibility observer missed client frames")
             for key in ["frames", "entities"]:
                 with (out / f"visible-{key}.csv").open("w") as f:
                     for i in range(1, counts[key] + 1, 100):
@@ -253,7 +264,8 @@ def run(size, out, pigs=False, profile=False, network=False, visible=False, even
         if network:
             counts = call("c", "return _sj_measure.network_size()")
             record("network", counts)
-            assert counts["frames"] and not counts["unpaired"]
+            if not counts["frames"] or counts["unpaired"]:
+                raise RuntimeError("Incomplete network frames")
             for key in ["frames", "entities"]:
                 with (out / f"{key}.csv").open("w") as f:
                     for i in range(1, counts[key] + 1, 160):
@@ -264,7 +276,8 @@ def run(size, out, pigs=False, profile=False, network=False, visible=False, even
             for i in range(1, stops[side]["frames"] + 1, 250):
                 raw = call(side, f"return _sj_measure.rows({i},{i+249})")
                 rows.extend([list(map(float, r.split(","))) for r in raw.split(";")])
-            assert len(rows) == stops[side]["frames"]
+            if len(rows) != stops[side]["frames"]:
+                raise RuntimeError(f"{side}: incomplete frames recording")
             (out / f"{side}.csv").write_text(
                 "elapsed_ms,dt_ms,clock_delta_ms,tick,removals\n"
                 + "".join(",".join(map(str, r)) + "\n" for r in rows)
@@ -283,7 +296,8 @@ def run(size, out, pigs=False, profile=False, network=False, visible=False, even
                     ticks.extend(
                         [list(map(float, r.split(","))) for r in raw.split(";")]
                     )
-                assert len(ticks) == stops[side]["ticks"]
+                if len(ticks) != stops[side]["ticks"]:
+                    raise RuntimeError(f"{side}: incomplete ticks recording")
                 (out / "ticks.csv").write_text(
                     "tick,clock_ms\n"
                     + "".join(",".join(map(str, r)) + "\n" for r in ticks)
@@ -302,7 +316,8 @@ def run(size, out, pigs=False, profile=False, network=False, visible=False, even
                 balls = []
                 for i in range(1, stops[side]["balls"] + 1, 64):
                     balls.extend(call(side, f"return _sj_measure.balls({i},{i+63})"))
-                assert len(balls) == stops[side]["balls"]
+                if len(balls) != stops[side]["balls"]:
+                    raise RuntimeError(f"{side}: incomplete balls recording")
                 (out / f"{side}-snow.json").write_text(json.dumps(balls))
                 if side == "c":
                     moving = [b for b in balls if b["changes"]]
@@ -338,10 +353,12 @@ if __name__ == "__main__":
     ap.add_argument("--profile", action="store_true")
     ap.add_argument("--network", action="store_true")
     ap.add_argument("--events", action="store_true")
+    ap.add_argument("--fixed-population", action="store_true",
+                    help="Keep benchmark butterflies awake and extend powered catapult idle timers")
     ap.add_argument("--diagnose-loss", action="store_true",
                     help="observe butterfly sleep and removal, excluding performance comparisons")
     ap.add_argument("--sample-us", type=int, default=0, help="server diagnostic sampling period")
     args = ap.parse_args()
     signal.signal(signal.SIGTERM, terminate)
     run(args.size, args.out, args.pigs, args.profile, args.network, args.visible, args.events,
-        args.sample_us, args.diagnose_loss)
+        args.sample_us, args.diagnose_loss, args.fixed_population)

@@ -2,6 +2,8 @@
 
 Run in a disposable, already joined dst-debugger arena with a visible, uncovered Win64 client and a dedicated server. The scripts clear the arena and set daytime, season and player state. Shut the rig down without saving when finished. Use a separate output directory for every run.
 
+Unequip gear before clearing the arena, including after an interrupted gameplay suite. For example, clearing an equipped Voidcloth Scythe's attached effect leaves the weapon pointing to a removed entity when it is unequipped. If your fixture resets a disposable character with `dbg.reset_player()`, do that before the first `dbg.clear()`. The reset discards the character's inventory.
+
 ```sh
 python3 run.py 1504 /tmp/sustained-1
 python3 run.py 1060 /tmp/burst-1
@@ -44,11 +46,26 @@ For an additional comparison run `python3 analysis/progress.py /tmp/vanilla-1 /t
 
 Run `python3 test_analysis.py` and `lua scripts/test_probe.lua` from this directory for offline checks. The Lua fixture covers a stationary tail and an interval out of view.
 
+### Compare a controlled population
+
+The default keeps the game's normal entity lifetime rules. For a separate rendering comparison, add `--fixed-population` to **both** arms. This keeps spawned butterflies awake and extends each powered test catapult's idle timer when it drops its target. It preserves combat and power consumption. Endpoint, activity and error checks still apply.
+
+```sh
+python3 run.py 1504 /tmp/off-1 --fixed-population
+# Run twice more with distinct paths. Restart the client with the option
+# enabled and repeat three times with the same camera and workload.
+python3 analysis/compare_sustained.py --before /tmp/off-{1,2,3} --after /tmp/on-{1,2,3}
+```
+
+For a stock control, add `--stock-before` to the comparison command. This requires both stock server and client before, and both accelerated processes with JIT enabled after. The enabled mods, population settings and game version must still match. Use the ordinary comparison when changing only the animation cache.
+
+Use a separate directory per capture. The comparison rejects repeated paths, active profiling, mixed game builds and mixed population settings. Capture format v3 records the population setting and each runtime's build. Keep diagnostic runs and controlled-population results separate from unmodified gameplay results.
+
 ### Diagnose entity loss
 
 Run `python3 run.py 1060 /tmp/loss-burst --diagnose-loss` or `python3 run.py 1504 /tmp/loss-sustained --diagnose-loss` in the joined arena. The observer follows the original butterflies from spawn through the end check. It records their GUIDs, sleep and removal ticks relative to spawn, and distance from the player's starting position in `loss.json`. For catapults, `expirations` records the last target drop and the `active_time` expiration, while `inactive` lists GUIDs outside active mode at the end. Power and active mode are separate. The observer removes its listeners before clearing the arena.
 
-On build 765779, the observer identifies `AutoRemoveTarget` only when the same butterfly went to sleep, stayed asleep and had `components/butterflyspawner.lua:103` on the removal stack. An absent or different stack leaves the cause unknown. Invincibility prevents health damage but permits the spawner to remove sleeping butterflies. Every diagnostic run and every run with a missing entity remains excluded. Never replace the missing entity during a capture.
+On builds 765779 and 768736, the observer identifies `AutoRemoveTarget` only when the same butterfly went to sleep, stayed asleep and had `components/butterflyspawner.lua:103` on the removal stack. An absent or different stack leaves the cause unknown. Invincibility prevents health damage but permits the spawner to remove sleeping butterflies. Every diagnostic run and every run with a missing entity remains excluded. Never replace the missing entity during a capture.
 
 ### Check native entity publication
 

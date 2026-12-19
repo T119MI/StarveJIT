@@ -28,6 +28,8 @@
 #include <unistd.h>
 
 #include "sj_dst_opt_linux.h"
+#include "builds/active_meta.inc"
+#include "builds/active_linux_rvas.inc"
 
 static void wr_le16(uint8_t *p, uint16_t v)
 {
@@ -346,11 +348,11 @@ static void test_opt63d_rm3_full_clean_and_postser(void)
   const uintptr_t base = 0x10000000UL;
   /* Instead of mapping 5MB, allocate a small 0x20000-byte mock region at fake vtbl RVAs
      by placing base = (uintptr_t)arena - 0x516000UL! */
-  uint8_t *arena = (uint8_t *)calloc(0x10000u, 1u);
+  uint8_t *arena = (uint8_t *)calloc(0x18000u, 1u);
   uintptr_t pie;
   void **v_null, **v_snd, **v_dsh, **v_shd, **v_tr, **v_as, **v_ph, **v_me, **v_unk;
   uint8_t comp_null[0x40], comp_snd[0x100], comp_dsh[0x60], comp_shd[0x60];
-  uint8_t comp_tr[0x200], comp_as[0x120], comp_ph[0x100], comp_me[0x200], comp_unk[0x60];
+  uint8_t comp_tr[0x200], comp_as[0x120], comp_ph[0x140], comp_me[0x200], comp_unk[0x60];
   uint8_t p88_vec[0x18];
   uint8_t ent[0x220];
   void *comp_ptrs[7];
@@ -360,25 +362,25 @@ static void test_opt63d_rm3_full_clean_and_postser(void)
   pie = (uintptr_t)arena - 0x516000UL;
 
   /* Wire vtable pointers inside arena */
-  v_as   = (void **)(arena + (0x516a98UL - 0x516000UL));
-  v_me   = (void **)(arena + (0x516c28UL - 0x516000UL));
-  v_snd  = (void **)(arena + (0x5177c8UL - 0x516000UL));
-  v_shd  = (void **)(arena + (0x5178a0UL - 0x516000UL));
-  v_ph   = (void **)(arena + (0x518408UL - 0x516000UL));
-  v_tr   = (void **)(arena + (0x518fe0UL - 0x516000UL));
-  v_dsh  = (void **)(arena + (0x51e8b0UL - 0x516000UL));
-  v_null = (void **)(arena + (0x51f000UL - 0x516000UL));
-  v_unk  = (void **)(arena + (0x51f200UL - 0x516000UL));
+  v_as   = (void **)(arena + (DST_OFF_VTBL_COMP_ANIMSTATE    - 0x516000UL));
+  v_me   = (void **)(arena + (DST_OFF_VTBL_COMP_NET6C28      - 0x516000UL));
+  v_snd  = (void **)(arena + (DST_OFF_VTBL_COMP_SOUNDEMITTER - 0x516000UL));
+  v_shd  = (void **)(arena + (DST_OFF_VTBL_COMP_SHARDCLIENT  - 0x516000UL));
+  v_ph   = (void **)(arena + (DST_OFF_VTBL_COMP_PHYSICS      - 0x516000UL));
+  v_tr   = (void **)(arena + (DST_OFF_VTBL_COMP_TRANSFORM    - 0x516000UL));
+  v_dsh  = (void **)(arena + (DST_OFF_VTBL_COMP_DYNSHADOW    - 0x516000UL));
+  v_null = (void **)(arena + (0x526000UL                     - 0x516000UL));
+  v_unk  = (void **)(arena + (0x526200UL                     - 0x516000UL));
 
-  v_null[0x88 / 8] = (void *)(pie + 0x0a4270UL); /* GetNetNull */
-  v_as[0x88 / 8]   = (void *)(pie + 0x06ea40UL);
-  v_me[0x88 / 8]   = (void *)(pie + 0x06ea40UL);
-  v_snd[0x88 / 8]  = (void *)(pie + 0x06ea40UL);
-  v_shd[0x88 / 8]  = (void *)(pie + 0x06ea40UL);
-  v_ph[0x88 / 8]   = (void *)(pie + 0x06ea40UL);
-  v_tr[0x88 / 8]   = (void *)(pie + 0x06ea40UL);
-  v_dsh[0x88 / 8]  = (void *)(pie + 0x06ea40UL);
-  v_unk[0x88 / 8]  = (void *)(pie + 0x06ea40UL);
+  v_null[0x88 / 8] = (void *)(pie + DST_OFF_COMP_ASNET_NULL1); /* GetNetNull */
+  v_as[0x88 / 8]   = (void *)(pie + DST_OFF_COMP_ASNET_THIS);
+  v_me[0x88 / 8]   = (void *)(pie + DST_OFF_COMP_ASNET_THIS);
+  v_snd[0x88 / 8]  = (void *)(pie + DST_OFF_COMP_ASNET_THIS);
+  v_shd[0x88 / 8]  = (void *)(pie + DST_OFF_COMP_ASNET_THIS);
+  v_ph[0x88 / 8]   = (void *)(pie + DST_OFF_COMP_ASNET_THIS);
+  v_tr[0x88 / 8]   = (void *)(pie + DST_OFF_COMP_ASNET_THIS);
+  v_dsh[0x88 / 8]  = (void *)(pie + DST_OFF_COMP_ASNET_THIS);
+  v_unk[0x88 / 8]  = (void *)(pie + DST_OFF_COMP_ASNET_THIS);
 
   memset(comp_null, 0, sizeof(comp_null)); *(void **)comp_null = v_null;
   memset(comp_snd, 0, sizeof(comp_snd));   *(void **)comp_snd = v_snd;

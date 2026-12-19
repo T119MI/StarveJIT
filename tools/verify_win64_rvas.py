@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-StarveJIT Win64 Dual-Profile RVA Verifier (Build 765779)
+StarveJIT Win64 Dual-Profile RVA Verifier (detected client or explicit --build)
 
-Reads BOTH build 765779 Win64 DST executables:
+Reads BOTH target Win64 DST executables:
   - dontstarve_dedicated_server_nullrenderer_x64.exe
   - dontstarve_steam_x64.exe
 and checks the RVAs in dst/opt/sj_dst_win64_rvas.h:
@@ -30,16 +30,28 @@ import struct
 import subprocess
 import sys
 
-DEFAULT_SRV = (
-    "/mnt/data/SteamLibrary/steamapps/common/Don't Starve Together/"
-    "bin64/dontstarve_dedicated_server_nullrenderer_x64.exe"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from tools.dst_build.pe_elf import PE64Image as _DstPE64Image  # noqa: E402
+from tools.dst_build.schema import (  # noqa: E402
+    discover_binary_triple,
+    find_supported_build,
+    load_build,
+    verify_triple_identities,
 )
-DEFAULT_CLI = (
-    "/mnt/data/SteamLibrary/steamapps/common/Don't Starve Together/"
-    "bin64/dontstarve_steam_x64.exe"
+from tools.dst_build.verify_all import (  # noqa: E402
+    ACTIVE_INC_MAP,
+    extract_c_int_defines,
+    parse_c_byte_list,
+    preprocess_sj_conditionals,
+    verify_win64_client_exclusive,
 )
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_DISCOVERED_DEFAULTS = discover_binary_triple()
+DEFAULT_SRV = str(_DISCOVERED_DEFAULTS["windows_server"])
+DEFAULT_CLI = str(_DISCOVERED_DEFAULTS["windows_client"])
 DEFAULT_HDR = os.path.join(REPO_ROOT, "dst", "opt", "sj_dst_win64_rvas.h")
 DEFAULT_SRV_C = os.path.join(REPO_ROOT, "dst", "opt", "sj_dst_opt_win64_server.c")
 DEFAULT_INJ_C = os.path.join(REPO_ROOT, "dst", "inject", "sj_dst_inject_win64.c")
@@ -102,9 +114,13 @@ _LOCAL_INC_RE = re.compile(
 )
 
 
-def read_c_with_includes(path, _seen=None):
+def read_c_with_includes(path, _seen=None, bundle=None):
     """Read a C/H source file, recursively expanding local `#include \"*.inc\"` slices."""
     abs_path = os.path.realpath(path)
+    bname = os.path.basename(abs_path)
+    if bundle is not None and bname in ACTIVE_INC_MAP:
+        abs_path = os.path.realpath(str(bundle.build_dir / ACTIVE_INC_MAP[bname]))
+        path = abs_path
     seen = set() if _seen is None else _seen
     if abs_path in seen:
         raise ValueError(f"Circular .inc include detected: {path}")
@@ -116,7 +132,9 @@ def read_c_with_includes(path, _seen=None):
             m = _LOCAL_INC_RE.match(line.rstrip("\r\n"))
             if m:
                 inc_path = os.path.normpath(os.path.join(base_dir, m.group(1)))
-                child = read_c_with_includes(inc_path, next_seen)
+                if not os.path.isfile(inc_path):
+                    inc_path = os.path.normpath(os.path.join(os.path.dirname(DEFAULT_HDR), m.group(1)))
+                child = read_c_with_includes(inc_path, next_seen, bundle=bundle)
                 out.append(child)
                 if child and not child.endswith("\n"):
                     out.append("\n")
@@ -278,9 +296,9 @@ def named_calls(pe, profile, instructions):
     return result
 
 
-def parse_rva_header(hdr_path):
+def parse_rva_header(hdr_path, bundle=None):
     """Parse struct definitions & both static const profiles directly from C header."""
-    src = read_c_with_includes(hdr_path)
+    src = read_c_with_includes(hdr_path, bundle=bundle)
 
     # Parse sub-struct field names
     substructs = {}
@@ -380,15 +398,35 @@ def parse_rva_header(hdr_path):
 
         return scalars, luna
 
-    srv_s, srv_l = parse_profile("g_sj_win64_rvas_srv_765779")
-    cli_s, cli_l = parse_profile("g_sj_win64_rvas_cli_765779")
+    def find_profile_var(role_prefix):
+        for cand in (f"{role_prefix}_active",):
+            if re.search(rf"static\s+const\s+SjWin64EngineRvas\s+{cand}\s*=", src):
+                return cand
+        m_any = re.search(rf"static\s+const\s+SjWin64EngineRvas\s+({role_prefix}_\w+)\s*=", src)
+        assert m_any, f"Could not find {role_prefix}_* profile in {hdr_path}"
+        return m_any.group(1)
+
+    srv_s, srv_l = parse_profile(find_profile_var("g_sj_win64_rvas_srv"))
+    cli_s, cli_l = parse_profile(find_profile_var("g_sj_win64_rvas_cli"))
     return (srv_s, srv_l), (cli_s, cli_l)
 
 
-def parse_srv_c_metadata(srv_c_path, header_path):
+def parse_srv_c_metadata(srv_c_path, header_path, bundle=None):
     """Read the same profile fields, expected bytes and masks as the installer."""
-    src = re.sub(r"/\*.*?\*/|//[^\n]*", "", read_c_with_includes(srv_c_path), flags=re.S)
-    hdr_src = read_c_with_includes(header_path)
+    hdr_src = read_c_with_includes(header_path, bundle=bundle)
+    meta_src = (
+        (bundle.build_dir / "meta.inc").read_text(encoding="utf-8")
+        if bundle is not None
+        else read_c_with_includes(os.path.join(REPO_ROOT, "dst", "builds", "active_meta.inc"))
+    )
+    raw_src = re.sub(
+        r"/\*.*?\*/|//[^\n]*",
+        "",
+        meta_src + "\n" + read_c_with_includes(srv_c_path, bundle=bundle),
+        flags=re.S,
+    )
+    sj_defs = extract_c_int_defines(raw_src)
+    src = preprocess_sj_conditionals(raw_src, sj_defs)
     indices = {name: int(idx) for name, idx in re.findall(
         r"(SJ_WIN64_LUNA_\w+)\s*=\s*(\d+)", hdr_src
     )}
@@ -403,10 +441,12 @@ def parse_srv_c_metadata(srv_c_path, header_path):
     # to the last preceding definition, including client/server conditionals.
     arrays = {}
     for m in re.finditer(
-        r"static\s+const\s+uint8_t\s+((?:sig|mask)_\w+)\s*\[\s*\d*\s*\]\s*=\s*\{([^}]+)\}",
+        r"static\s+const\s+uint8_t\s+((?:sig|mask)_\w+)\s*\[\s*[^\]]*\s*\]\s*=\s*\{([^}]+)\}",
         src,
     ):
-        data = bytes(int(b.strip(), 0) for b in m[2].split(",") if b.strip())
+        data = parse_c_byte_list(m[2], sj_defs)
+        if data is None:
+            raise ValueError(f"Could not evaluate C byte array {m[1]}: {m[2]!r}")
         arrays.setdefault(m[1], []).append((m.start(), data))
     for m in re.finditer(
         r"\*(sig_\w+)\s*=\s*g_srv_rvas->is_client\s*\?\s*(sig_\w+)\s*:\s*(sig_\w+)", src
@@ -440,9 +480,9 @@ def parse_srv_c_metadata(srv_c_path, header_path):
     return refs, signatures, methods
 
 
-def parse_inject_c_metadata(inj_c_path):
+def parse_inject_c_metadata(inj_c_path, bundle=None):
     """Read stdlib RVA references and prologue signatures from sj_dst_inject_win64.c."""
-    src = re.sub(r"/\*.*?\*/|//[^\n]*", "", read_c_with_includes(inj_c_path), flags=re.S)
+    src = re.sub(r"/\*.*?\*/|//[^\n]*", "", read_c_with_includes(inj_c_path, bundle=bundle), flags=re.S)
     refs = set(re.findall(r"g_rvas->(\w+\.\w+)", src))
     signatures = {}
     for m in re.finditer(
@@ -504,14 +544,22 @@ def parse_reg_table(pe, table_rva):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Verify StarveJIT Win64 build 765779 RVA tables")
-    ap.add_argument("--server", default=DEFAULT_SRV, help="Path to dedicated server EXE")
-    ap.add_argument("--client", default=DEFAULT_CLI, help="Path to client EXE")
+    ap = argparse.ArgumentParser(description="Verify StarveJIT Win64 RVA tables")
+    ap.add_argument("--build", default=None, help="Target DST build ID (default: identify the Windows client)")
+    ap.add_argument("--dst-dir", default=None, help="Directory containing Win64 server & client EXEs")
+    ap.add_argument("--server", default=None, help="Path to dedicated server EXE")
+    ap.add_argument("--client", default=None, help="Path to client EXE")
     ap.add_argument("--header", default=DEFAULT_HDR, help="Path to sj_dst_win64_rvas.h")
     ap.add_argument("--server-c", default=DEFAULT_SRV_C, help="Path to sj_dst_opt_win64_server.c")
     ap.add_argument("--inject-c", default=DEFAULT_INJ_C, help="Path to sj_dst_inject_win64.c")
     ap.add_argument("--verbose", action="store_true", help="Print detailed per-check output")
     args = ap.parse_args()
+
+    resolved_triple = discover_binary_triple(
+        bin_srv=args.server, bin_cli=args.client, dst_dir=args.dst_dir
+    )
+    args.server = str(resolved_triple["windows_server"])
+    args.client = str(resolved_triple["windows_client"])
 
     errors = []
 
@@ -526,15 +574,39 @@ def main():
             print(f"[FATAL] Missing {label}: {path}")
             return 1
 
+    try:
+        bundle = load_build(args.build) if args.build else find_supported_build(
+            resolved_triple["windows_client"], "windows_client"
+        )
+        if bundle is None:
+            raise ValueError(f"No supported Windows client profile matches {args.client}")
+    except (OSError, ValueError) as exc:
+        print(f"[FATAL] {exc}")
+        return 1
+    if os.path.realpath(args.header) == os.path.realpath(DEFAULT_HDR):
+        ok_id, id_sums, id_errs = verify_triple_identities(
+            bundle,
+            {
+                "windows_server": resolved_triple["windows_server"],
+                "windows_client": resolved_triple["windows_client"],
+            },
+        )
+        for r, s in id_sums.items():
+            print(f"[IDENTITY] {r}: {s}")
+        if not ok_id:
+            for ie in id_errs:
+                fail(ie)
+            return 1
+
     srv = PE64(args.server)
     cli = PE64(args.client)
-    (srv_s, srv_l), (cli_s, cli_l) = parse_rva_header(args.header)
-    refs, rva_sigs, methods = parse_srv_c_metadata(args.server_c, args.header)
-    inj_refs, inj_sigs = parse_inject_c_metadata(args.inject_c)
+    (srv_s, srv_l), (cli_s, cli_l) = parse_rva_header(args.header, bundle=bundle)
+    refs, rva_sigs, methods = parse_srv_c_metadata(args.server_c, args.header, bundle=bundle)
+    inj_refs, inj_sigs = parse_inject_c_metadata(args.inject_c, bundle=bundle)
     refs |= inj_refs
     rva_sigs.update(inj_sigs)
 
-    print("=== 1. PE64 Build 765779 Header Identity ===")
+    print(f"=== 1. PE64 Build {bundle.build_id} Header Identity ===")
     for nm, pe, sc, expect_cli in [
         ("server", srv, srv_s, 0),
         ("client", cli, cli_s, 1),
@@ -556,6 +628,9 @@ def main():
                 f"  [OK] {nm:6s}: ts=0x{pe.ts:08x} size=0x{pe.img_sz:08x} "
                 f"ep=0x{pe.ep:06x} is_client={sc['is_client']}"
             )
+
+    if errors:
+        return 1
 
     print("\n=== 2. Shared Win64 Profile References ===")
     for profile in (srv_s, cli_s):
@@ -732,6 +807,13 @@ def main():
             ("core.vtbl_soundemitter", 4, "core.fn_soundemitter_pu"),
             ("core.vtbl_follower", 4, "core.fn_follower_pu"),
         ]
+        if "rm3.nc_getnetid" in sc and "rm3.nc_queryser" in sc:
+            slot_specs.extend([
+                ("rm3.vtbl_netcomp_rm3", 3, "rm3.nc_getnetid"),
+                ("rm3.vtbl_netcomp_rm3", 19, "rm3.nc_queryser"),
+                ("rm3.vtbl_netcomp_rm3", 20, "rm3.netcomp_postser"),
+                ("rm3.vtbl_netcomp_rm3", 21, "rm3.netcomp_serialize"),
+            ])
         for vt_f, slot, fn_f in slot_specs:
             got = pe.read_u64(sc[vt_f] + slot * 8)
             exp = pe.img_base + sc[fn_f]
@@ -807,10 +889,12 @@ def main():
 
     # Constant value equality between server & client
     for cf in ("direct.const_deg2rad", "direct.const_ticktime", "direct.const_anim_noframe", "bullet.deact_time_f32"):
-        sb, cb = srv.read_rva(srv_s[cf], 8), cli.read_rva(cli_s[cf], 8)
         n = 4 if "f32" in cf or "deg2rad" in cf else 8
-        if sb[:n] != cb[:n]:
-            fail(f"Constant {cf} differs: srv={sb[:n].hex()} cli={cb[:n].hex()}")
+        sb, cb = srv.read_rva(srv_s[cf], n), cli.read_rva(cli_s[cf], n)
+        if sb is None or cb is None:
+            fail(f"Cannot read constant {cf} for both roles")
+        elif sb != cb:
+            fail(f"Constant {cf} differs: srv={sb.hex()} cli={cb.hex()}")
 
     # NetworkProxy IsDedicated & GetIsHosting semantic check
     _, srv_ded = srv.disasm_norm(srv_s["np_is_dedicated"], 0x20)
@@ -829,7 +913,9 @@ def main():
     )
 
     print("\n=== 7. All 33 Luna<T>::RegType[] Tables & Dynamic Method Resolutions ===")
-    assert len(srv_l) == 33 and len(cli_l) == 33
+    if len(srv_l) != 33 or len(cli_l) != 33:
+        fail(f"Expected 33 Luna tables per role, got server={len(srv_l)}, client={len(cli_l)}")
+        return 1
     srv_methods_by_cls = {}
     cli_methods_by_cls = {}
 
@@ -866,6 +952,14 @@ def main():
             if method not in names.get(cn, {}):
                 fail(f"{role} missing Luna method {cn}.{method}")
     print(f"  Checked {len(srv_l)} Luna tables and {len(methods)} dynamic methods per profile")
+
+    if os.path.realpath(args.header) == os.path.realpath(DEFAULT_HDR):
+        print("\n=== 8. Win64 Client-Exclusive RVAs, Prologues & GLESv2 IAT Ordinals ===")
+        n_cli_ex, cli_ex_errs = verify_win64_client_exclusive(bundle, _DstPE64Image(args.client))
+        for ce in cli_ex_errs:
+            fail(ce)
+        if not cli_ex_errs:
+            print(f"  [OK] Verified {n_cli_ex} client-exclusive sites & libGLESv2.dll IAT ordinals")
 
     total_per_profile = len(rva_fields) + sum(
         3 + (1 if e["vtbl_rva"] else 0) for e in srv_l

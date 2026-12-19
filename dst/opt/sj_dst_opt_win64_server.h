@@ -120,11 +120,20 @@ struct lua_State;
 
 typedef void (*sj_dst_opt_srv_log_fn)(const char *fmt, ...);
 
-/* Expected PE TimeDateStamp values for DST Build 765779 (Win64). */
-#define SJ_DST_WIN64_SRV_TIMESTAMP_765779 0x6b0f53a4U
-#define SJ_DST_WIN64_CLI_TIMESTAMP_765779 0x6b0f537aU
+#include "../builds/active_meta.inc"
+
+/* Expected PE TimeDateStamp values for active DST Win64 build. */
+#define SJ_DST_WIN64_SRV_TIMESTAMP_ACTIVE SJ_DST_WIN64_SRV_TS
+#define SJ_DST_WIN64_CLI_TIMESTAMP_ACTIVE SJ_DST_WIN64_CLI_TS
 
 typedef void (*sj_dst_opt_sim_gc_cb_fn)(void *sim, struct lua_State *L);
+
+/* Install verified unified Win64 DST Engine C++ optimizations matching full PE triple
+   (timestamp, size_of_image, entry_point). */
+void sj_dst_opt_win64_engine_init_pe(uintptr_t exe_base, uint32_t timestamp,
+                                     uint32_t size_of_image, uintptr_t entry_point,
+                                     int is_client, struct lua_State *L_or_null,
+                                     sj_dst_opt_srv_log_fn log_fn);
 
 /* Install verified unified Win64 DST Engine C++ optimizations (supports BOTH
    dontstarve_dedicated_server_nullrenderer_x64.exe and dontstarve_steam_x64.exe).

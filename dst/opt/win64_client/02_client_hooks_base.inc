@@ -1,7 +1,7 @@
 #ifndef SJ_BULLET_ADJ_UNIT_TEST
 
 /* =========================================================================
-** Win64 DST Client Engine Hooks (dontstarve_steam_x64.exe build 765779)
+** Win64 DST Client Engine Hooks (dontstarve_steam_x64.exe)
 ** ========================================================================= */
 
 #define WIN32_LEAN_AND_MEAN
@@ -12,9 +12,12 @@
 #include "luajit.h"
 #include "../sj_dst_opt_win64.h"
 #include "../sj_dst_opt_win64_server.h"
+#include "../../builds/active_meta.inc"
+#include "../../builds/active_win64_client.inc"
 
 /* --- Shared state & env helpers ----------------------------------------- */
 
+static const SjWin64ClientRvas *g_cli_rvas = &g_sj_win64_client_rvas_active;
 static uintptr_t         g_opt_exe_base = 0;
 static sj_dst_opt_log_fn g_opt_log = NULL;
 static int64_t           g_qpc_freq = 0;
@@ -25,18 +28,23 @@ static int sj_opt_env_is_disabled(const char *name)
   return (v && strcmp(v, "0") == 0);
 }
 
+static int sj_opt_env_is_enabled(const char *name)
+{
+  const char *v = getenv(name);
+  return v && strcmp(v, "1") == 0;
+}
+
 static inline int sj_is_pure_client(void)
 {
-  /* cNetworkManager *g_net_mgr = *(uint8_t**)(exe + 0x5faaf0); isServer = [0x309] */
-  uint8_t *net_mgr = *(uint8_t *const *)(g_opt_exe_base + 0x5faaf0UL);
+  /* cNetworkManager *g_net_mgr = *(uint8_t**)(exe + g_netmgr); isServer = [0x309] */
+  uint8_t *net_mgr = *(uint8_t *const *)(g_opt_exe_base + g_cli_rvas->g_netmgr);
   return (net_mgr != NULL && net_mgr[0x309] == 0);
 }
 
 static inline int sj_client_done_loading_map(void)
 {
-  /* cNetworkManager::m_doneLoadingMap = [0x500] (set by TheNet:DoneLoadingMap
-     at 0x1401c8605; cleared on ctor/reset/disconnect at 0x1401c7cc8 & 0x1401c9758). */
-  uint8_t *net_mgr = *(uint8_t *const *)(g_opt_exe_base + 0x5faaf0UL);
+  /* cNetworkManager::m_doneLoadingMap = [0x500] */
+  uint8_t *net_mgr = *(uint8_t *const *)(g_opt_exe_base + g_cli_rvas->g_netmgr);
   return (net_mgr != NULL && net_mgr[0x500] != 0);
 }
 
@@ -185,7 +193,7 @@ static int sj_opt_install_detour(uintptr_t rva, const uint8_t *expected,
     return 0;
 
   if (!g_opt_island) {
-    g_opt_island = sj_opt_alloc_near_island(g_opt_exe_base + 0x280000UL,
+    g_opt_island = sj_opt_alloc_near_island(g_opt_exe_base + g_cli_rvas->island_anchor,
                                             SJ_OPT_ISLAND_SIZE);
     if (!g_opt_island) {
       if (g_opt_log)

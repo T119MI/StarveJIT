@@ -485,8 +485,8 @@ static void test_live_win64_direct_bridge_jit(void)
   uint8_t sim[0x100];
   uint8_t ent[0x240];
   uint8_t tr_comp[0x100];
-  uint8_t phys_comp[0x100];
-  uint8_t anim_comp[0x140];
+  uint8_t phys_comp[0x120];
+  uint8_t anim_comp[0x1a0];
   uint8_t ent_proxy[0x20];
   uint8_t tr_proxy[0x24];
   uint8_t phys_proxy[0x24];
@@ -535,10 +535,10 @@ static void test_live_win64_direct_bridge_jit(void)
   *(uint32_t *)(tr_proxy + 0x18) = 12345;
   *(uint32_t *)(tr_proxy + 0x1c) = 5;
 
-  *(void **)(phys_comp + 0x18) = ent;
-  *(float *)(phys_comp + 0x54) = 3.0f;
-  *(float *)(phys_comp + 0x58) = -1.0f;
-  *(float *)(phys_comp + 0x5c) = 4.0f;
+  *(void **)(phys_comp + SJ_PHYS_WIN_OFF_OWNER_ENT) = ent;
+  *(float *)(phys_comp + SJ_PHYS_WIN_OFF_MOTOR_X) = 3.0f;
+  *(float *)(phys_comp + SJ_PHYS_WIN_OFF_MOTOR_Y) = -1.0f;
+  *(float *)(phys_comp + SJ_PHYS_WIN_OFF_MOTOR_Z) = 4.0f;
   *(void **)(phys_proxy + 0x08) = phys_comp;
   *(void **)(phys_proxy + 0x10) = sim;
   *(uint32_t *)(phys_proxy + 0x18) = 12345;
@@ -803,51 +803,54 @@ static void test_multitag_and_pf_flags(void)
 static void test_rm3_clean_kernels(void)
 {
   /* Construct a synthetic image buffer to simulate exe_base + vtable RVAs */
-  static uint8_t fake_img[0x460000];
+  static uint8_t fake_img[0x480000];
   uintptr_t base = (uintptr_t)fake_img;
+  const SjWin64Rvas_Rm3 *rm3 = &g_sj_win64_rvas_srv_active.rm3;
   uint8_t comp[0x200];
   uint8_t snd_vec[0x20];
-  void *getnet_this = (void *)(base + 0x22b070UL);
+  void *getnet_this = (void *)(base + rm3->comp_getnet_this);
 
   printf("[12] Testing Opt 14 RM3 11-class clean-entity & SendSerializeIfChanged kernels...\n");
   memset(fake_img, 0, sizeof(fake_img));
 
   /* Populate +0x80 (slot 16) = GetNetworkInterface_This for networked vtables */
   {
-    static const uintptr_t net_vts[] = {
-      0x44d8f0UL, 0x44db30UL, 0x44e7a0UL, 0x44e970UL, 0x453eb0UL,
-      0x454390UL, 0x454930UL, 0x454db0UL, 0x455780UL, 0x455c00UL, 0x457410UL
+    const uintptr_t net_vts[] = {
+      rm3->vtbl_comp_dynshadow, rm3->vtbl_comp_follower, rm3->vtbl_comp_light,
+      rm3->vtbl_comp_minimap, rm3->vtbl_comp_transform, rm3->vtbl_comp_soundemit,
+      rm3->vtbl_comp_animstate, rm3->vtbl_comp_physics, rm3->vtbl_comp_shardcli,
+      rm3->vtbl_comp_lightwatch, rm3->vtbl_comp_mapexpl
     };
     size_t i;
     for (i = 0; i < sizeof(net_vts) / sizeof(net_vts[0]); i++)
       *(void **)(fake_img + net_vts[i] + 0x80) = getnet_this;
   }
 
-  /* Transform (0x453eb0): dirty u16 @ +0x1ba */
+  /* Transform: dirty u16 @ +0x1ba */
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x453eb0UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_transform);
   CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 1, "RM3 Transform clean");
   *(uint16_t *)(comp + 0x1ba) = 2;
   CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 0, "RM3 Transform dirty");
 
-  /* AnimState (0x454930): dirty u32 @ +0xa0 */
+  /* AnimState: dirty u32 @ +0xa0 */
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x454930UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_animstate);
   CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 1, "RM3 AnimState clean");
   *(uint32_t *)(comp + 0xa0) = 1;
   CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 0, "RM3 AnimState dirty");
 
-  /* Physics (0x454db0): dirty u16 @ +0xb4 */
+  /* Physics: dirty u16 @ +SJ_PHYS_WIN_OFF_DIRTY_REP_FLAGS */
   memset(comp, 0, sizeof(comp));
-  *(void **)comp = (void *)(base + 0x454db0UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_physics);
   CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 1, "RM3 Physics clean");
-  *(uint16_t *)(comp + 0xb4) = 4;
+  *(uint16_t *)(comp + SJ_PHYS_WIN_OFF_DIRTY_REP_FLAGS) = 4;
   CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 0, "RM3 Physics dirty");
 
-  /* SoundEmitter (0x454390): pending vec empty & +0x7b==0 */
+  /* SoundEmitter: pending vec empty & +0x7b==0 */
   memset(comp, 0, sizeof(comp));
   memset(snd_vec, 0, sizeof(snd_vec));
-  *(void **)comp = (void *)(base + 0x454390UL);
+  *(void **)comp = (void *)(base + rm3->vtbl_comp_soundemit);
   *(void **)(comp + 0x80) = snd_vec;
   CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 1, "RM3 SoundEmitter clean");
   comp[0x7b] = 1;

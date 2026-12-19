@@ -32,46 +32,9 @@
 
 #include "sj_dst_oracle_trace.h"
 
-/* DST Dedicated Server Linux x86-64 Build 765779 GNU Build-ID */
-static const uint8_t DST_BUILD_ID_765779[20] = {
-  0xf8, 0xa0, 0xfb, 0x2c, 0xa6, 0xc3, 0x6a, 0x0f, 0x98, 0x18,
-  0x6e, 0x6e, 0xb3, 0xf9, 0xf3, 0x5d, 0x97, 0x78, 0xb7, 0x6e
-};
-
-/* Verified Build 765779 Linux RVAs — hooked functions */
-#define OFF_LUAL_LOADBUFFER   0x42f660UL
-#define OFF_LUAL_LOADSTRING   0x42f6b0UL
-#define OFF_LUAL_LOADFILE     0x42f370UL
-#define OFF_LUA_LOAD          0x4212b0UL
-#define OFF_LUA_PCALL         0x421200UL
-#define OFF_LUA_ERROR         0x4214c0UL
-#define OFF_LUA_CALL          0x4211a0UL
-#define OFF_LUA_DUMP          0x421320UL
-#define OFF_LUA_GETFIELD      0x420c20UL
-#define OFF_LUA_SETFIELD      0x420e90UL
-#define OFF_LUA_SETFENV       0x421100UL
-#define OFF_LUA_GETFENV       0x420df0UL
-#define OFF_LUA_SETMETATABLE  0x421020UL
-#define OFF_LUA_GETMETATABLE  0x420d90UL
-#define OFF_LUA_GC            0x421370UL
-#define OFF_LUA_RESUME        0x4239f0UL
-#define OFF_LL_REQUIRE        0x43a5f0UL
-#define OFF_LUA_NEWSTATE      0x429a50UL
-#define OFF_LUA_CLOSE         0x429cb0UL
-
-/* Verified Build 765779 Linux RVAs — UNHOOKED helper functions */
-#define OFF_LUA_GETTOP        0x420140UL
-#define OFF_LUA_SETTOP        0x420160UL
-#define OFF_LUA_TYPE          0x420350UL
-#define OFF_LUA_TONUMBER      0x420550UL
-#define OFF_LUA_TOBOOLEAN     0x420610UL
-#define OFF_LUA_TOLSTRING     0x420650UL
-#define OFF_LUA_GETUPVALUE    0x421650UL
-#define OFF_LUA_SETHOOK       0x422170UL
-#define OFF_LUA_GETSTACK      0x4221d0UL
-#define OFF_LUA_GETLOCAL      0x422260UL
-#define OFF_LUA_GETINFO       0x422320UL
-#define OFF_LUAG_ERRORMSG     0x4227b0UL
+#define SJ_DST_ORACLE_BUILD 1
+#include "../builds/active_linux_hooks.inc"
+#undef SJ_DST_ORACLE_BUILD
 
 /* Function pointer types matching PUC-Rio Lua 5.1.4 C ABI */
 typedef const char *(*pfn_lua_Reader)(void *L, void *ud, size_t *sz);
@@ -585,14 +548,13 @@ static void oracle_linux_init(void)
   size_t i, active_count = 0;
   int want_load, want_call, want_dump, want_field, want_compat, want_gc, want_hook;
 
-  sj_oracle_init_ex(0);
-  if (!sj_oracle_is_active()) return;
-
   memset(&exe, 0, sizeof(exe));
   dl_iterate_phdr(find_main_exe_cb, &exe);
-  if (!exe.has_build_id || memcmp(exe.build_id, DST_BUILD_ID_765779, 20) != 0)
+  if (!exe.has_build_id || memcmp(exe.build_id, DST_BUILD_ID_ACTIVE, 20) != 0)
     return;
 
+  sj_oracle_init_ex(0);
+  if (!sj_oracle_is_active()) return;
   g_pie_base = exe.base;
 
   /* 1. Verify endbr64 prologue of all unhooked Klei native helpers first. */
@@ -636,63 +598,7 @@ static void oracle_linux_init(void)
   want_hook   = sj_oracle_hook_enabled();
 
   LinuxOracleHook hooks[] = {
-    { "luaL_loadbuffer",  OFF_LUAL_LOADBUFFER,  17, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x48,0x83,0xec,0x28,0x64,0x48,0x8b,0x04,0x25,0x28,0x00,0x00,0x00 },
-      (void *)hook_luaL_loadbuffer,  (void **)&tramp_luaL_loadbuffer,  want_load },
-    { "luaL_loadstring",  OFF_LUAL_LOADSTRING,   9, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x49,0x89,0xf4 },
-      (void *)hook_luaL_loadstring,  (void **)&tramp_luaL_loadstring,  want_load },
-    { "luaL_loadfile",    OFF_LUAL_LOADFILE,    10, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x55,0x53 },
-      (void *)hook_luaL_loadfile,    (void **)&tramp_luaL_loadfile,    want_load },
-    { "lua_load",         OFF_LUA_LOAD,         11, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x49,0x89,0xcc },
-      (void *)hook_lua_load,         (void **)&tramp_lua_load,         want_load },
-    { "lua_pcall",        OFF_LUA_PCALL,        10, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x55,0x4c,0x63,0xce,0x89,0xd5 },
-      (void *)hook_lua_pcall,        (void **)&tramp_lua_pcall,        1 },
-    { "lua_error",        OFF_LUA_ERROR,        13,  5, OFF_LUAG_ERRORMSG, 1,
-      { 0xf3,0x0f,0x1e,0xfa, 0x48,0x83,0xec,0x08,0xe8,0xe3,0x12,0x00,0x00 },
-      (void *)hook_lua_error,        NULL,                             1 },
-    { "lua_call",         OFF_LUA_CALL,         15, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x55,0x48,0x63,0xc6,0x48,0xc7,0xc6,0xf0,0xff,0xff,0xff },
-      (void *)hook_lua_call,         (void **)&tramp_lua_call,         want_call },
-    { "lua_dump",         OFF_LUA_DUMP,         12, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x48,0x8b,0x47,0x10,0x83,0x78,0xf8,0x06 },
-      (void *)hook_lua_dump,         (void **)&tramp_lua_dump,         want_dump },
-    { "lua_getfield",     OFF_LUA_GETFIELD,     10, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x48,0x89,0xd5 },
-      (void *)hook_lua_getfield,     (void **)&tramp_lua_getfield,     want_field },
-    { "lua_setfield",     OFF_LUA_SETFIELD,     10, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x48,0x89,0xd5 },
-      (void *)hook_lua_setfield,     (void **)&tramp_lua_setfield,     want_field },
-    { "lua_setfenv",      OFF_LUA_SETFENV,      10, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x53,0x48,0x89,0xfb },
-      (void *)hook_lua_setfenv,      (void **)&tramp_lua_setfenv,      want_compat },
-    { "lua_getfenv",      OFF_LUA_GETFENV,      12,  4, 0x41fe50UL, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x49,0x89,0xf8,0xe8,0x54,0xf0,0xff,0xff },
-      (void *)hook_lua_getfenv,      (void **)&tramp_lua_getfenv,      want_compat },
-    { "lua_setmetatable", OFF_LUA_SETMETATABLE, 13,  5, 0x41fe50UL, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x53,0x48,0x89,0xfb,0xe8,0x23,0xee,0xff,0xff },
-      (void *)hook_lua_setmetatable, (void **)&tramp_lua_setmetatable, want_compat },
-    { "lua_getmetatable", OFF_LUA_GETMETATABLE, 12,  4, 0x41fe50UL, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x49,0x89,0xf8,0xe8,0xb4,0xf0,0xff,0xff },
-      (void *)hook_lua_getmetatable, (void **)&tramp_lua_getmetatable, want_compat },
-    { "lua_gc",           OFF_LUA_GC,           10, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x55,0x53,0x48,0x83,0xec,0x08 },
-      (void *)hook_lua_gc,           (void **)&tramp_lua_gc,           want_gc },
-    { "lua_resume",       OFF_LUA_RESUME,       12, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x55,0x48,0x89,0xfd,0x48,0x83,0xec,0x10 },
-      (void *)hook_lua_resume,       (void **)&tramp_lua_resume,       want_compat },
-    { "ll_require",       OFF_LL_REQUIRE,       13, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x31,0xd2,0xbe,0x01,0x00,0x00,0x00 },
-      (void *)hook_ll_require,       (void **)&tramp_ll_require,       want_compat },
-    { "lua_newstate",     OFF_LUA_NEWSTATE,     11, -1, 0, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0xb9,0x78,0x02,0x00,0x00 },
-      (void *)hook_lua_newstate,     (void **)&tramp_lua_newstate,     want_hook },
-    { "lua_close",        OFF_LUA_CLOSE,        13,  5, 0x4298c0UL, 0,
-      { 0xf3,0x0f,0x1e,0xfa, 0x55,0x53,0x48,0x8d,0x1d,0x03,0xfc,0xff,0xff },
-      (void *)hook_lua_close,        (void **)&tramp_lua_close,        1 },
+    SJ_LINUX_ORACLE_HOOK_ENTRIES
   };
   size_t nhooks = sizeof(hooks) / sizeof(hooks[0]);
 
@@ -802,7 +708,7 @@ static void oracle_linux_init(void)
   }
 
   fprintf(stderr,
-          "[StarveJIT-Oracle] Attached to Vanilla DST Server Linux (build 765779): "
+          "[StarveJIT-Oracle] Attached to Vanilla DST Server Linux (build " SJ_DST_TARGET_BUILD_STR "): "
           "%zu passthrough hooks -> untouched PUC-Rio Lua 5.1.4 (mask=0x%x, hook=%s, ring=%u)\n",
           active_count, g_sj_oracle.mask,
           want_hook ? "ON" : "OFF", g_sj_oracle.ring_cap);

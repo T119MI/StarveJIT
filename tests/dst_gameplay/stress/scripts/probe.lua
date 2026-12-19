@@ -117,6 +117,7 @@ if sj then
     local ok, util = pcall(require, "starvejit.util")
     if ok and type(util.mjitstats)=="function" then method=util.mjitstats() end
 end
-return {jit=sj and sj.status() or false,method=method,vm=sj and sj.version or _VERSION,
+return {build=tostring(assert(rawget(_G, "APP_VERSION"), "missing game version")),
+        jit=sj and sj.status() or false,method=method,vm=sj and sj.version or _VERSION,
         clock=sj and "monotonic" or client and "msvcrt" or "process_cpu",
         mods=ModManager:GetEnabledModNames(),tick=GetTick()}

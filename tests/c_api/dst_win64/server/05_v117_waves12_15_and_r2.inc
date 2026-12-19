@@ -41,7 +41,7 @@ static void v117_mock_tr_set_facingmodel(void *comp, int32_t mode, uint8_t is_ov
 static void test_v117_verifier3_abi_and_reentry_fixes(void)
 {
   SjSrvUtPhysMockFns mf;
-  uint8_t proxy[0x30], comp[0x200], tr[0x200], phys[0x100], waker[0x80];
+  uint8_t proxy[0x30], comp[0x200], tr[0x200], phys[0x120], waker[0x80];
   uint8_t ent[0x240], child_ent[0x240];
   void *plat_kids[2];
   uint32_t fbits = 0;
@@ -113,7 +113,7 @@ static void test_v117_verifier3_abi_and_reentry_fixes(void)
         "SetRotation safe entity (phys, no waker) succeeds");
 
   /* Safe entity with physics & disabled waker (waker[0x50] == 0) */
-  *(void **)(phys + 0x20) = waker;
+  *(void **)(phys + SJ_PHYS_WIN_OFF_WAKER) = waker;
   waker[0x50] = 0u;
   CHECK(sj_srv_ut_dir_tr_set_rot(proxy, 180.0) == 0 && g_v117_setrot_calls == 3,
         "SetRotation safe entity (phys, disabled waker) succeeds");
@@ -227,7 +227,7 @@ static void w12_mock_fol_pu(void *c) { (void)c; }
 static void test_wave12_setpos_mworldpos_and_retire_uaf(void)
 {
   SjSrvUtPhysMockFns mf;
-  uint8_t proxy[0x30], tr[0x200], phys_comp[0x100], ent[0x240], sim[0x100], em[0x280], gs[0x40];
+  uint8_t proxy[0x30], tr[0x200], phys_comp[0x120], ent[0x240], sim[0x100], em[0x280], gs[0x40];
 
   printf("[39] Testing Wave 12 fixes (STARVEJIT-63 mWorldPos + STARVEJIT-2R Retire/Opt30)...\n");
 
@@ -245,7 +245,7 @@ static void test_wave12_setpos_mworldpos_and_retire_uaf(void)
   memset(sim, 0, sizeof(sim));
   memset(em, 0, sizeof(em));
   *(void **)(tr + 0x18) = ent;
-  *(void **)(phys_comp + 0x28) = tr;
+  *(void **)(phys_comp + SJ_PHYS_WIN_OFF_TRANSFORM) = tr;
   *(void **)(ent + 0xf0) = sim;
   *(void **)(sim + 0x78) = em;
   ent[0x1c9] = 1u; /* registered in SpatialHash */
@@ -1555,5 +1555,44 @@ static void test_round6_dst_engine_win64(void)
   sj_dst_opt_win64_server_on_lua_close(L);
   lua_close(L);
   g_r6_srv_L = NULL;
+
+  /* Build 768513+ non-mutating ComponentProxy::Validate & Transform:GetRotation validation */
+  {
+    extern int32_t sj_srv_ut_dir_tr_get_rot(void *proxy, double *out, const float *deg2rad_ptr);
+    uint8_t tr_proxy[0x30], tr_comp[0x200], tr_ent[0x240], tr_sim[0x100];
+    const float deg2rad = 0.01745329252f;
+    double out3[3] = { 0.0, 0.0, 0.0 };
+    double out1 = 0.0;
+
+    memset(tr_proxy, 0, sizeof(tr_proxy));
+    memset(tr_comp, 0, sizeof(tr_comp));
+    memset(tr_ent, 0, sizeof(tr_ent));
+    memset(tr_sim, 0, sizeof(tr_sim));
+    *(void **)(tr_comp + 0x18) = tr_ent;
+    *(float *)(tr_comp + 0x70) = 2.0f;
+    *(float *)(tr_comp + 0x88) = 1.5707963268f;
+    *(uint32_t *)(tr_ent + 0x08) = 500u;
+    *(uint32_t *)(tr_sim + 0x80) = 10u;
+    *(void **)(tr_proxy + 0x08) = tr_comp;
+    *(void **)(tr_proxy + 0x10) = tr_sim;
+    *(uint32_t *)(tr_proxy + 0x18) = 500u;
+    *(uint32_t *)(tr_proxy + 0x1c) = 10u;
+
+    CHECK(sj_srv_ut_dir_tr_get_rot(tr_proxy, &out1, &deg2rad) == 1 &&
+          fabs(out1 - 90.0) < 1e-2,
+          "Transform:GetRotation valid proxy returns 90 deg");
+
+    /* Recycle entity slot on next sim tick -> stale proxy must return -1 WITHOUT mutating proxy+0x08! */
+    *(uint32_t *)(tr_ent + 0x08) = 999u;
+    *(uint32_t *)(tr_sim + 0x80) = 11u;
+    CHECK(sj_srv_dir_tr_get_scale(tr_proxy, out3) == -1 &&
+          *(void **)(tr_proxy + 0x08) == (void *)tr_comp,
+          "sj_srv_comp_resolve returns NULL on stale proxy WITHOUT mutating proxy->comp");
+#if SJ_DST_CONTRACT_TRANSFORM_VALIDATE_PROXY
+    CHECK(sj_srv_ut_dir_tr_get_rot(tr_proxy, &out1, &deg2rad) == -1 &&
+          *(void **)(tr_proxy + 0x08) == (void *)tr_comp,
+          "Build 768513+ Transform:GetRotation validates stale proxy cleanly without mutating proxy->comp");
+#endif
+  }
 }
 

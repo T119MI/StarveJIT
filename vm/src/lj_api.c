@@ -780,7 +780,7 @@ LUA_API int lua_isnumber(lua_State *L, int idx)
 {
   cTValue *o = index2adr(L, idx);
   TValue tmp;
-  return (tvisnumber(o) || (tvisstr(o) && lj_strscan_number(strV(o), &tmp)));
+  return (tvisnumber(o) || (tvisstr(o) && lj_strscan_numberL(L, strV(o), &tmp)));
 }
 
 LUA_API int lua_isstring(lua_State *L, int idx)
@@ -928,7 +928,7 @@ LUA_API lua_Integer lua_tointeger(lua_State *L, int idx)
   } else if (LJ_LIKELY(tvisnum(o))) {
     n = numV(o);
   } else {
-    if (!(tvisstr(o) && lj_strscan_number(strV(o), &tmp)))
+    if (!(tvisstr(o) && lj_strscan_numberL(L, strV(o), &tmp)))
       return 0;
     if (tvisint(&tmp))
       return intV(&tmp);
@@ -948,7 +948,7 @@ LUA_API lua_Integer lua_tointegerx(lua_State *L, int idx, int *ok)
   } else if (LJ_LIKELY(tvisnum(o))) {
     n = numV(o);
   } else {
-    if (!(tvisstr(o) && lj_strscan_number(strV(o), &tmp))) {
+    if (!(tvisstr(o) && lj_strscan_numberL(L, strV(o), &tmp))) {
       if (ok) *ok = 0;
       return 0;
     }
@@ -972,7 +972,7 @@ LUALIB_API lua_Integer luaL_checkinteger(lua_State *L, int idx)
   } else if (LJ_LIKELY(tvisnum(o))) {
     n = numV(o);
   } else {
-    if (!(tvisstr(o) && lj_strscan_number(strV(o), &tmp)))
+    if (!(tvisstr(o) && lj_strscan_numberL(L, strV(o), &tmp)))
       lj_err_argt(L, idx, LUA_TNUMBER);
     if (tvisint(&tmp))
       return (lua_Integer)intV(&tmp);
@@ -993,7 +993,7 @@ LUALIB_API lua_Integer luaL_optinteger(lua_State *L, int idx, lua_Integer def)
   } else if (tvisnil(o)) {
     return def;
   } else {
-    if (!(tvisstr(o) && lj_strscan_number(strV(o), &tmp)))
+    if (!(tvisstr(o) && lj_strscan_numberL(L, strV(o), &tmp)))
       lj_err_argt(L, idx, LUA_TNUMBER);
     if (tvisint(&tmp))
       return (lua_Integer)intV(&tmp);
@@ -2105,8 +2105,48 @@ LUALIB_API int luaL_callmeta(lua_State *L, int idx, const char *field)
 
 LUA_API int lua_isyieldable(lua_State *L)
 {
-  return cframe_canyield(L->cframe);
+  if (!cframe_canyield(L->cframe)) return 0;
+#ifdef STARVEJIT
+  /* 5.1 calls iterators, metamethods and protected functions through C.
+  ** Our in-VM equivalents leave identifiable frame links. Checking here
+  ** keeps ordinary calls, including __call, free of extra book-keeping. */
+  {
+    cTValue *frame = L->base - 1;
+    cTValue *bottom = tvref(L->stack) + LJ_FR2;
+    while (frame > bottom) {
+      if (frame_islua(frame)) {
+        if (bc_op(frame_pc(frame)[-1]) == BC_ITERC) return 0;
+        frame = frame_prevl(frame);
+      } else if (frame_isvarg(frame)) {
+        frame = frame_prevd(frame);
+#if LJ_HASJIT
+      } else if (frame_iscont(frame) && frame_contf(frame) == lj_cont_stitch) {
+        /* A trace can end at a yielding function. Its stitch link stands
+        ** for the original Lua call, including an iterator call. */
+        if (bc_op(frame_contpc(frame)[-1]) == BC_ITERC) return 0;
+        frame = frame_prevd(frame);
+#endif
+      } else {
+        return frame_typep(frame) == FRAME_CP;  /* Coroutine root. */
+      }
+      if (frame > bottom && islibluafunc(frame_func(frame))) return 0;
+    }
+  }
+#endif
+  return 1;
 }
+
+#ifdef STARVEJIT
+void sj_check_yield(lua_State *L)
+{
+  if (!lua_isyieldable(L)) {
+    /* luaG_runerror in Lua 5.1 reports this at the C frame, without an
+    ** extra location from the Lua caller. */
+    setstrV(L, L->top++, lj_err_str(L, LJ_ERR_CYIELD));
+    lj_err_run(L);
+  }
+}
+#endif
 
 LUA_API int lua_yield(lua_State *L, int nresults)
 {
@@ -2121,6 +2161,9 @@ LUA_API int lua_yield(lua_State *L, int nresults)
     sj_ccall_blacklist(L, g->sj_active_ccall_fn);
     lj_err_msg(L, LJ_ERR_CYIELD);
   }
+#endif
+#ifdef STARVEJIT
+  sj_check_yield(L);
 #endif
   if (cframe_canyield(cf)) {
     cf = cframe_raw(cf);
@@ -3679,7 +3722,7 @@ LUA_API int starvejit_register_direct_cfunc(lua_State *L,
     uint8_t kind = desc->arg_kinds[i];
     uint8_t pos = desc->arg_lua_pos[i];
     uint8_t lidx;
-    if (kind == SJ_DARG_NONE || kind > SJ_DARG_OPT_TAB_PTR)
+    if (kind == SJ_DARG_NONE || kind > SJ_DARG_TRAILING_STR)
       return -1;
     entry.arg_kinds[i] = kind;
     if (kind == SJ_DARG_OUT3_PTR || kind == SJ_DARG_LUA_STATE) {

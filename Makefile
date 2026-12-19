@@ -4,7 +4,7 @@ ROOT := $(CURDIR)
 VM_DIR := $(ROOT)/vm/src
 BIN_DIR := $(ROOT)/bin
 LIB_DIR := $(ROOT)/lib
-DST_DIR := $(ROOT)/dst
+DST_SRC_DIR := $(ROOT)/dst
 
 STARVEJIT_BIN := $(BIN_DIR)/starvejit
 STARVEJIT_A := $(LIB_DIR)/libstarvejit.a
@@ -32,7 +32,7 @@ FUZZ_SEED ?= 1
 WIN64_CROSS ?= x86_64-w64-mingw32-
 MAKE_JOBS ?= $(shell nproc 2>/dev/null || echo 4)
 
-.PHONY: all vm dst vm-win64 dst-win64 dst-oracle dst-oracle-win64 dst-trace dst-trace-win64 clean test test-win64 diff-test test-upstream bench package-release package-workshop verify-rvas test-reporter test-invariants test-dst-opt verify-vm-build verify-vm verify-san-build verify-san fuzz-diff verify-bin-cfg
+.PHONY: all vm dst vm-win64 dst-win64 dst-oracle dst-oracle-win64 dst-trace dst-trace-win64 clean test test-win64 diff-test test-upstream bench package-release package-workshop verify-rvas test-reporter test-invariants test-dst-tools test-dst-opt verify-vm-build verify-vm verify-san-build verify-san fuzz-diff verify-bin-cfg
 
 define atomic_install
 	@cp -f $(1) $(2).tmp.$$$$ && mv -f $(2).tmp.$$$$ $(2) || { rm -f $(2).tmp.$$$$; exit 1; }
@@ -46,7 +46,7 @@ all: vm
 
 .PHONY: reporter-linux reporter-win64
 reporter-linux reporter-win64:
-	$(MAKE) -C $(DST_DIR) ROOT=$(ROOT) WIN64_CXX=$(WIN64_CROSS)g++ $@
+	$(MAKE) -C $(DST_SRC_DIR) ROOT=$(ROOT) WIN64_CXX=$(WIN64_CROSS)g++ $@
 
 vm:
 	@if [ -f $(VM_DIR)/.target ] && [ "$$(cat $(VM_DIR)/.target)" != "linux" ]; then \
@@ -62,12 +62,12 @@ vm:
 	@echo "Built $(STARVEJIT_BIN), $(STARVEJIT_A), $(STARVEJIT_SO)"
 
 dst: vm
-	$(MAKE) -C $(DST_DIR) ROOT=$(ROOT)
+	$(MAKE) -C $(DST_SRC_DIR) ROOT=$(ROOT)
 	@mkdir -p $(BIN_DIR) $(LIB_DIR)
 	$(call atomic_install,$(ROOT)/build/dst/linux/libstarvejit_dst.so,$(STARVEJIT_DST_SO))
 	$(call atomic_install,$(ROOT)/build/dst/linux/libstarvejit_dst_bindings.a,$(LIB_DIR)/libstarvejit_dst_bindings.a)
 	$(call atomic_install_exec,$(ROOT)/tools/install.sh,$(BIN_DIR)/install_linux.sh)
-	$(call atomic_install_exec,$(DST_DIR)/scripts/starvejit-dst-launch,$(BIN_DIR)/starvejit-dst-launch)
+	$(call atomic_install_exec,$(DST_SRC_DIR)/scripts/starvejit-dst-launch,$(BIN_DIR)/starvejit-dst-launch)
 	@echo "Built $(STARVEJIT_DST_SO), $(LIB_DIR)/libstarvejit_dst_bindings.a, $(BIN_DIR)/starvejit-dst-launch"
 
 vm-win64:
@@ -87,35 +87,45 @@ vm-win64:
 	@echo "Built $(STARVEJIT_WIN64_EXE), $(STARVEJIT_WIN64_A)"
 
 dst-win64: vm-win64
-	$(MAKE) -C $(DST_DIR) ROOT=$(ROOT) WIN64_CC=$(WIN64_CROSS)gcc WIN64_CXX=$(WIN64_CROSS)g++ win64
+	$(MAKE) -C $(DST_SRC_DIR) ROOT=$(ROOT) WIN64_CC=$(WIN64_CROSS)gcc WIN64_CXX=$(WIN64_CROSS)g++ win64
 	@mkdir -p $(BIN_DIR) $(LIB_DIR)/win64
 	$(call atomic_install,$(ROOT)/build/dst/win64/dbghelp.dll,$(STARVEJIT_WIN64_DLL))
 	$(call atomic_install_exec,$(ROOT)/tools/install.sh,$(BIN_DIR)/install_linux.sh)
-	$(call atomic_install_exec,$(DST_DIR)/scripts/starvejit-dst-win64-install,$(BIN_DIR)/starvejit-dst-win64-install)
-	$(call atomic_install_exec,$(DST_DIR)/scripts/starvejit-dst-win64-uninstall,$(BIN_DIR)/starvejit-dst-win64-uninstall)
+	$(call atomic_install_exec,$(DST_SRC_DIR)/scripts/starvejit-dst-win64-install,$(BIN_DIR)/starvejit-dst-win64-install)
+	$(call atomic_install_exec,$(DST_SRC_DIR)/scripts/starvejit-dst-win64-uninstall,$(BIN_DIR)/starvejit-dst-win64-uninstall)
 	@WIN64_OBJDUMP="$(WIN64_CROSS)objdump" bash -c 'source "$(ROOT)/tools/release/stage_reporter.sh" && check_windows_imports "$(STARVEJIT_WIN64_DLL)" && check_windows_imports "$(LIB_DIR)/win64/StarveJIT/StarveJITReporter.exe"'
 	@echo "Built $(STARVEJIT_WIN64_DLL), $(BIN_DIR)/starvejit-dst-win64-install, $(BIN_DIR)/starvejit-dst-win64-uninstall"
 
 dst-oracle:
-	$(MAKE) -C $(DST_DIR) ROOT=$(ROOT) dst-oracle
+	$(MAKE) -C $(DST_SRC_DIR) ROOT=$(ROOT) dst-oracle
 	@echo "Built $(ROOT)/build/libdst_oracle.so"
 
 dst-oracle-win64:
-	$(MAKE) -C $(DST_DIR) ROOT=$(ROOT) WIN64_CC=$(WIN64_CROSS)gcc dst-oracle-win64
+	$(MAKE) -C $(DST_SRC_DIR) ROOT=$(ROOT) WIN64_CC=$(WIN64_CROSS)gcc dst-oracle-win64
 	@WIN64_OBJDUMP="$(WIN64_CROSS)objdump" bash -c 'source "$(ROOT)/tools/release/stage_reporter.sh" && check_windows_imports "$(ROOT)/build/win64/dbghelp_oracle.dll"'
 	@echo "Built $(ROOT)/build/win64/dbghelp_oracle.dll"
 
 dst-trace: vm
-	$(MAKE) -C $(DST_DIR) ROOT=$(ROOT) dst-trace
+	$(MAKE) -C $(DST_SRC_DIR) ROOT=$(ROOT) dst-trace
 	@echo "Built $(ROOT)/build/libstarvejit_dst_trace.so"
 
 dst-trace-win64: vm-win64
-	$(MAKE) -C $(DST_DIR) ROOT=$(ROOT) WIN64_CC=$(WIN64_CROSS)gcc dst-trace-win64
+	$(MAKE) -C $(DST_SRC_DIR) ROOT=$(ROOT) WIN64_CC=$(WIN64_CROSS)gcc dst-trace-win64
 	@WIN64_OBJDUMP="$(WIN64_CROSS)objdump" bash -c 'source "$(ROOT)/tools/release/stage_reporter.sh" && check_windows_imports "$(ROOT)/build/win64/dbghelp_trace.dll"'
 	@echo "Built $(ROOT)/build/win64/dbghelp_trace.dll"
 
 test-invariants:
 	@python3 $(ROOT)/tools/check_repo_invariants.py
+
+test-dst-tools:
+	@python3 $(ROOT)/tests/dst/test_dst_build.py
+	@python3 $(ROOT)/tests/dst/test_win64_rvas.py
+	@python3 $(ROOT)/tests/dst/test_verify_bin_cfg.py
+	@python3 $(ROOT)/tests/dst_gameplay/parity/test_parity_gates.py
+	@python3 $(ROOT)/tests/dst_gameplay/stress/test_analysis.py
+	@lua5.1 $(ROOT)/tests/dst_gameplay/stress/scripts/test_probe.lua
+	@lua5.1 tests/dst/test_workshop_status.lua workshop/modmain.lua \
+		$$(python3 -c 'from tools.dst_build import get_supported_build_ids; print(*get_supported_build_ids())')
 
 verify-rvas:
 	@python3 $(ROOT)/tools/verify_win64_rvas.py
@@ -182,8 +192,8 @@ verify-vm: verify-vm-build
 		STARVEJIT_MJIT=1 "$$td/test_vm_r6_audit" >/dev/null; \
 		STARVEJIT_MJIT=0 "$$td/test_vm_r6_audit" >/dev/null; \
 		echo "[OK] verify-vm test_vm_r6_audit (MJIT=1,0) passed"; \
-		gcc -O2 -g -DSTARVEJIT=1 -I"$(VERIFIER_DIR)/vm/src" -I"$(VM_DIR)" -I"$(DST_DIR)/plugins" \
-			"$(DST_DIR)/plugins/sj_dst_plugins.c" "$(ROOT)/tests/c_api/plugins/test_dst_plugins.c" "$(VERIFIER_A)" -lm -ldl -o "$$td/test_dst_plugins"; \
+		gcc -O2 -g -DSTARVEJIT=1 -I"$(VERIFIER_DIR)/vm/src" -I"$(VM_DIR)" -I"$(DST_SRC_DIR)/plugins" \
+			"$(DST_SRC_DIR)/plugins/sj_dst_plugins.c" "$(ROOT)/tests/c_api/plugins/test_dst_plugins.c" "$(VERIFIER_A)" -lm -ldl -o "$$td/test_dst_plugins"; \
 		STARVEJIT_MJIT=1 "$$td/test_dst_plugins" >/dev/null; \
 		STARVEJIT_MJIT=0 "$$td/test_dst_plugins" >/dev/null; \
 		echo "[OK] verify-vm test_dst_plugins (MJIT=1,0) passed"; \
@@ -240,8 +250,8 @@ verify-san: verify-san-build
 		python3 "$(ROOT)/tests/fuzz/test_malformed_bc.py" --sj "$(SAN_BIN)" --joff; \
 		td=$$(mktemp -d "$${TMPDIR:-/tmp}/sj_san_capi_XXXXXX"); \
 		trap "rm -rf \"$$td\"" EXIT; \
-		gcc $(SAN_C_CFLAGS) -Wall -Wextra -DSTARVEJIT=1 -I"$(SAN_DIR)/vm/src" -I"$(VM_DIR)" -I"$(DST_DIR)/plugins" \
-			"$(DST_DIR)/plugins/sj_dst_plugins.c" "$(ROOT)/tests/c_api/plugins/test_dst_plugins.c" "$(SAN_A)" -lm -ldl -o "$$td/test_dst_plugins"; \
+		gcc $(SAN_C_CFLAGS) -Wall -Wextra -DSTARVEJIT=1 -I"$(SAN_DIR)/vm/src" -I"$(VM_DIR)" -I"$(DST_SRC_DIR)/plugins" \
+			"$(DST_SRC_DIR)/plugins/sj_dst_plugins.c" "$(ROOT)/tests/c_api/plugins/test_dst_plugins.c" "$(SAN_A)" -lm -ldl -o "$$td/test_dst_plugins"; \
 		STARVEJIT_MJIT=1 "$$td/test_dst_plugins" >/dev/null; \
 		STARVEJIT_MJIT=0 "$$td/test_dst_plugins" >/dev/null; \
 		echo "[OK] verify-san test_dst_plugins (MJIT=1,0; strict ASan+UBSan+LSan) passed"; \
@@ -268,7 +278,7 @@ verify-bin-cfg:
 	@python3 $(ROOT)/tools/verify_bin_cfg.py --strict
 
 test-reporter:
-	cmake -S $(DST_DIR)/reporter -B $(ROOT)/build/reporter-tests -DSJ_REPORTER_TESTS=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+	cmake -S $(DST_SRC_DIR)/reporter -B $(ROOT)/build/reporter-tests -DSJ_REPORTER_TESTS=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
 	cmake --build $(ROOT)/build/reporter-tests --parallel $(MAKE_JOBS)
 	@STARVEJIT_REPORTS=0 python3 $(ROOT)/tests/reporter/test_reporter.py
 
@@ -277,14 +287,14 @@ test-dst-opt: vm
 		td=$$(mktemp -d "$${TMPDIR:-/tmp}/sj_dst_opt_test_XXXXXX"); \
 		trap "rm -rf \"$$td\"" EXIT; \
 		gcc -O2 -fno-strict-aliasing -DSTARVEJIT=1 -DSTARVEJIT_OPT_UNIT_TEST=1 \
-			-I"$(VM_DIR)" -I"$(DST_DIR)/opt" -I"$(DST_DIR)/inject" -c "$(DST_DIR)/opt/sj_dst_opt_linux.c" -o "$$td/opt_linux.o"; \
-		gcc -O2 -I"$(VM_DIR)" -I"$(DST_DIR)/opt" -I"$(DST_DIR)/inject" "$(ROOT)/tests/c_api/dst_win64/test_dst_opt_win64_r12.c" -lm -o "$$td/test_win64_r12"; \
+			-I"$(VM_DIR)" -I"$(DST_SRC_DIR)" -I"$(DST_SRC_DIR)/opt" -I"$(DST_SRC_DIR)/inject" -c "$(DST_SRC_DIR)/opt/sj_dst_opt_linux.c" -o "$$td/opt_linux.o"; \
+		gcc -O2 -I"$(VM_DIR)" -I"$(DST_SRC_DIR)" -I"$(DST_SRC_DIR)/opt" -I"$(DST_SRC_DIR)/inject" "$(ROOT)/tests/c_api/dst_win64/test_dst_opt_win64_r12.c" -lm -o "$$td/test_win64_r12"; \
 		STARVEJIT_REPORTS=0 "$$td/test_win64_r12"; \
 		cnt=1; \
 		for src in "$(ROOT)"/tests/c_api/dst_linux/test_dst_opt_linux_r*.c; do \
 			base=$$(basename "$$src" .c); \
 			gcc -O2 -fno-strict-aliasing -DSTARVEJIT=1 -DSTARVEJIT_OPT_UNIT_TEST=1 \
-				-I"$(VM_DIR)" -I"$(DST_DIR)/opt" -I"$(DST_DIR)/inject" "$$src" "$$td/opt_linux.o" "$(STARVEJIT_A)" -lm -ldl -o "$$td/$$base"; \
+				-I"$(VM_DIR)" -I"$(DST_SRC_DIR)" -I"$(DST_SRC_DIR)/opt" -I"$(DST_SRC_DIR)/inject" "$$src" "$$td/opt_linux.o" "$(STARVEJIT_A)" -lm -ldl -o "$$td/$$base"; \
 			STARVEJIT_REPORTS=0 "$$td/$$base" >/dev/null; \
 			cnt=$$((cnt+1)); \
 		done; \
@@ -317,7 +327,7 @@ package-workshop:
 clean:
 	$(MAKE) -C $(VM_DIR) clean
 	@rm -f $(VM_DIR)/.target
-	@if [ -f $(DST_DIR)/Makefile ]; then $(MAKE) -C $(DST_DIR) clean; fi
+	@if [ -f $(DST_SRC_DIR)/Makefile ]; then $(MAKE) -C $(DST_SRC_DIR) clean; fi
 	@rm -f $(STARVEJIT_BIN) $(STARVEJIT_A) $(STARVEJIT_SO) $(STARVEJIT_DST_SO) \
 		$(LIB_DIR)/libstarvejit_dst_bindings.a $(BIN_DIR)/starvejit-dst-launch \
 		$(BIN_DIR)/starvejit-prof \

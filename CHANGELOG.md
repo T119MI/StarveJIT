@@ -2,6 +2,26 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [1.2.8] - 2026-12-19
+
+Support for **Don't Starve Together builds `768736`, `768513` and `765779` (64-bit)** across Linux x86-64 Dedicated Server, Windows x86-64 Dedicated Server, Windows x86-64 Client / Self-Hosted, and Proton, centralized multi-build profile & static verification architecture (`dst/builds/<build>/` + `tools/dst_build/`), and Win64 SEH nested callback unwind & cross-shard save parity fixes.
+
+- A single runtime selects the matching Linux or Windows profile at startup. The Workshop companion and offline Windows diagnostic recognize all three releases. Unknown builds continue in vanilla mode.
+- Added optional animation mesh caching for Windows and Proton clients, adapted from Noctice's PR #3. Set `STARVEJIT_DST_OPT_ANIM_MESH_CACHE=1` before launch to try it. The cache preserves the original boundaries of trimmed strips. Whole-animation opacity changes remain off by default.
+- Extended the stock gameplay comparisons with bidirectional probes, inventory selection, shard season checks and repeated contacts from bgColorGray's issue #1 and PR #2.
+- Linux now treats explicit `0` for `STARVEJIT_DST_DISABLE`, `STARVEJIT_DST_AUTO_GC` and `STARVEJIT_DST_DEBUG` the same as leaving them unset.
+- Linux dedicated servers now close a Steam game server connection left open on normal offline exit.
+- Fixed a Lua table lookup error that could make newly registered mod callbacks disappear after a garbage collection step.
+- **Upgrade note**: Required for **DST builds `768513` and `768736` (Winter's Feast, 64-bit)** across Windows and Linux (previous `v1.2.7` safely falls back to Vanilla on Build `768513`). Quit DST and run `install_windows.bat` (or `bash install_proton.sh` / `bash install_linux.sh --server`) to overwrite in place; no need to uninstall first.
+- **DST Build `768513` Engine & ABI Port (`dst/builds/768513/`, `dst/opt/{linux,win64_engine,win64_client}/`)**:
+  - Updated all 3 role binary identities, Lua 5.1 C-API / oracle hooks, 33 `Luna<T>` registration tables, Linux PIE RVAs, Dual-Profile Win64 RVAs, and Win64 Client-exclusive RVAs for Build `768513` (`0` skipped hooks).
+  - Ported all Build `768513` C++ layout & calling-convention changes across SysV and MSVC ABIs: shifted `cPhysicsComponent` fields (`mRelatedComponents`, `waker`, `transform`, `body >= 0x80`, `active`/`sleep`/`masks`/`rep_flags`), shifted `cAnimStateComponent` hidden-symbol vector & `sort_order`, added the trailing `uint8_t log_on_miss` parameter on `cAnimManager::FindBuild` & `FindAnim`, added Linux `cEntity::RegisterNetVar` duplicate-key `bool` return + `luaL_where` / `cLogger::Log` warning parity, enforced `Transform` proxy validation (`ComponentProxy::Validate`) without mutating `proxy->comp` on Direct-Bridge bailouts, and guarded `Physics:SetShape` (`SetSphere`/`SetCapsule`/`SetCylinder`) when `mRelatedComponents` is non-empty.
+- **Centralized Multi-Build Architecture & Full-Coverage Static Verifiers (`dst/builds/`, `tools/dst_build/`, `tools/verify_win64_rvas.py`, `tools/verify_bin_cfg.py`, `tools/check_repo_invariants.py`)**:
+  - Centralized per-build identities, typed ABI layouts, calling contracts, and bindings under `dst/builds/<build>/{build,bindings}.json`, generating zero-overhead compile-time C slices (`meta.inc`, `linux_rvas.inc`, `linux_hooks.inc`, `win64_rvas.inc`, `win64_hooks.inc`, `win64_client.inc`) while preserving both `765779` and `768513` profiles side by side.
+  - Upgraded `tools/dst_build/cli.py` (`generate --all`, `matrix`, `verify`, `compare`, `check-drift`), `tools/verify_win64_rvas.py`, and `tools/verify_bin_cfg.py --strict` to enforce zero empty discovery (all 33 `Luna<T>` tables and component vtables per role), reject mixed-build binary sets, and verify both `765779` and `768513` simultaneously.
+- **Win64 SEH Callback Unwind, LLP64/MSVCR90 & Cross-Shard Save Fixes (`vm/src/lj_err.c`, `tests/conformance/`, `tests/dst_gameplay/parity/`)**:
+  - Fixed Win64 SEH `STATUS_LONGJUMP` error unwinding across nested C callbacks (such as `pcall` catching an error raised inside a `string.gsub` replacement callback, clearing `rec2.ExceptionFlags = 0` so intermediate callback frames do not clear `ExceptionCode` prematurely), aligned Win64 LLP64/MSVCR90 numeric edge cases and rooted NetVar lifetime tests, and verified Master + Caves cross-shard save & stock-reload parity.
+
 ## [1.2.7] - 2026-12-17
 
 Giant DST Cave / modded save-file support (20 MB – 100+ MB `map_fn` chunks with millions of array literals at zero constant-pool cost + 4× `2,097,152`-entry extended constant pool), full 17-parameter **DST Official Lua 5.1.4 (Build `765779`) hardcoded limits parity** (including 250-slot `.lua`/`.luac`/`string.dump` parity, `LUAI_MAXCCALLS = 200` C-stack overflow protection, and 4,096-deep `string.match`), *《DST动画补帧》* (`workshop-3844633071`) out-of-the-box prologue yield, local `bin64/` conflicting proxy DLL auto-detection & Main Menu warning dialog, and `Transform` `mFollowers` Direct-Bridge re-entry guards (`STARVEJIT-AY`) for **Don't Starve Together Build `765779` (64-bit)**.

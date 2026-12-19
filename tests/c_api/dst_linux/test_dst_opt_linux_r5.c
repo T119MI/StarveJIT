@@ -1,7 +1,6 @@
 /*
 ** Standalone host C unit tests for StarveJIT Linux Server Engine Optimizations
 ** Round 5 (Opts 20-24):
-**   - Opt 20C: Lua-only OnEntityWake FIFO burst pacing (SjWakeFifo)
 **   - Opt 21A/B: Analytical Capsule/Sphere vs Capsule/Sphere & StaticPlane
 **   - Opt 21C/D: SSE2 AABB overlap/containment & Capsule/TriMesh getAabb
 **   - Opt 22: Closed-form cTransform T*S*R_y + Inverse & SSE2 Matrix4x4::Inverse
@@ -76,163 +75,6 @@ static void random_bt_transform(float tr[16])
   tr[13] = randf_range(-50.0f, 50.0f);
   tr[14] = randf_range(-50.0f, 50.0f);
   tr[15] = 0.0f;
-}
-
-/* =========================================================================
-** Test 1: Opt 20C — SjWakeFifo Dedup, Sleep-Cancel, Exempt Tags & 16-Frame Drain
-** ========================================================================= */
-static void test_opt20c_wake_pacer(void)
-{
-  SjWakeFifo q;
-  int dummy_sim1 = 1, dummy_sim2 = 2;
-  uint32_t i, g;
-  int fired[1060];
-  int total_fired = 0;
-  int drain_frames = 0;
-
-  sj_wake_fifo_init(&q, 64);
-
-  /* 1. World-gen / non-playing never defers or enqueues */
-  for (i = 0; i < 200; i++) {
-    assert(sj_wake_fifo_on_wake(&q, &dummy_sim1, 100001u + i, 0, 0) == 0);
-  }
-  assert(q.map_size == 0);
-  assert(q.wakes_this_frame == 0);
-
-  /* 2. Sentinel GUIDs (0, 0xffffffff) safely fall back to synchronous */
-  q.wakes_this_frame = 64;
-  assert(sj_wake_fifo_on_wake(&q, &dummy_sim1, 0u, 1, 0) == 0);
-  assert(sj_wake_fifo_on_wake(&q, &dummy_sim1, 0xffffffffu, 1, 0) == 0);
-  assert(q.map_size == 0);
-
-  /* 3. Frame 0: Burst wake of 1,060 entities (GUIDs 100001..101060) */
-  memset(fired, 0, sizeof(fired));
-  sj_wake_fifo_on_frame_begin(&q, &dummy_sim1);
-  assert(q.wakes_this_frame == 0);
-
-  for (i = 0; i < 1060; i++) {
-    uint32_t guid = 100001u + i;
-    int defer = sj_wake_fifo_on_wake(&q, &dummy_sim1, guid, 1, 0);
-    if (i < 64) {
-      assert(defer == 0);
-      fired[i]++;
-      total_fired++;
-    } else {
-      assert(defer == 1);
-      assert(sj_wake_fifo_contains(&q, guid) == 1);
-    }
-  }
-  assert(total_fired == 64);
-  assert(q.wakes_this_frame == 64);
-  assert(q.map_size == 996u);
-
-  /* 4. Dedup: re-waking already-queued GUIDs does not increase size or double-enqueue */
-  for (i = 64; i < 200; i++) {
-    assert(sj_wake_fifo_on_wake(&q, &dummy_sim1, 100001u + i, 1, 0) == 1);
-  }
-  assert(q.map_size == 996u);
-
-  /* 5. Exempt tags run synchronously even when budget is spent, and cancel if queued */
-  assert(sj_wake_fifo_on_wake(&q, &dummy_sim1, 200001u, 1, 1) == 0);
-  assert(q.map_size == 996u);
-  assert(q.wakes_this_frame == 64);
-  /* Entity 100100 (index 99) wakes with exempt tag -> removed from FIFO & fires immediately */
-  assert(sj_wake_fifo_contains(&q, 100100u) == 1);
-  assert(sj_wake_fifo_on_wake(&q, &dummy_sim1, 100100u, 1, 1) == 0);
-  assert(sj_wake_fifo_contains(&q, 100100u) == 0);
-  assert(q.map_size == 995u);
-  fired[99]++;
-  total_fired++;
-
-  /* 6. Sleep-cancel: entities 100101..100110 (indices 100..109) go back to sleep */
-  for (i = 100; i < 110; i++) {
-    assert(sj_wake_fifo_cancel(&q, 100001u + i) == 1);
-    assert(sj_wake_fifo_contains(&q, 100001u + i) == 0);
-    assert(sj_wake_fifo_cancel(&q, 100001u + i) == 0); /* idempotent */
-  }
-  assert(q.map_size == 985u);
-
-  /* 7. Cancel + re-push generation check: entity 100105 (index 104) wakes again ->
-        must appear ONCE at the tail (stale earlier ring entry skipped!) */
-  assert(sj_wake_fifo_on_wake(&q, &dummy_sim1, 100105u, 1, 0) == 1);
-  assert(sj_wake_fifo_contains(&q, 100105u) == 1);
-  assert(q.map_size == 986u);
-
-  /* 8. Multi-frame 60Hz budget drain: 986 queued / 64 per frame = 16 frames */
-  {
-    uint32_t last_popped = 0;
-    while (q.map_size > 0) {
-      int popped_this_frame = 0;
-      sj_wake_fifo_on_frame_begin(&q, &dummy_sim1);
-      assert(q.wakes_this_frame == 0);
-      drain_frames++;
-      while (q.wakes_this_frame < q.budget && sj_wake_fifo_pop(&q, &g)) {
-        uint32_t idx = g - 100001u;
-        assert(idx < 1060u);
-        /* Cancelled entities (100..109 except re-pushed 104) must NEVER fire */
-        if (idx >= 100u && idx < 110u)
-          assert(idx == 104u);
-        assert(fired[idx] == 0); /* zero double-fires */
-        fired[idx]++;
-        total_fired++;
-        q.wakes_this_frame++;
-        popped_this_frame++;
-        last_popped = g;
-      }
-      assert(popped_this_frame > 0 && popped_this_frame <= 64);
-    }
-    /* Re-pushed 100105 must have been popped LAST (FIFO tail) */
-    assert(last_popped == 100105u);
-  }
-  assert(drain_frames == 16);
-  assert(total_fired == 1060 - 9); /* 9 permanently cancelled */
-  assert(q.map_size == 0);
-  assert(sj_wake_fifo_pop(&q, &g) == 0);
-
-  for (i = 0; i < 1060; i++) {
-    if (i >= 100 && i < 110 && i != 104)
-      assert(fired[i] == 0);
-    else
-      assert(fired[i] == 1);
-  }
-
-  /* 9. Churn stress: 2,500 push/cancel cycles test ring compaction & tombstone cleanup */
-  sj_wake_fifo_on_frame_begin(&q, &dummy_sim1);
-  q.wakes_this_frame = q.budget;
-  for (i = 0; i < 2500; i++) {
-    uint32_t guid = 300000u + i;
-    assert(sj_wake_fifo_on_wake(&q, &dummy_sim1, guid, 1, 0) == 1);
-    if (i >= 10) {
-      assert(sj_wake_fifo_cancel(&q, 300000u + (i - 10u)) == 1);
-    }
-  }
-  assert(q.map_size == 10u);
-  for (i = 2490; i < 2500; i++) {
-    assert(sj_wake_fifo_pop(&q, &g) == 1);
-    assert(g == 300000u + i);
-  }
-  assert(q.map_size == 0);
-  assert(sj_wake_fifo_pop(&q, &g) == 0);
-
-  /* 10. Clear/reset & simulation instance switch drop stale entries cleanly */
-  q.wakes_this_frame = q.budget;
-  for (i = 0; i < 100; i++)
-    assert(sj_wake_fifo_on_wake(&q, &dummy_sim1, 400000u + i, 1, 0) == 1);
-  assert(q.map_size == 100u);
-  sj_wake_fifo_clear(&q);
-  assert(q.map_size == 0);
-  assert(sj_wake_fifo_pop(&q, &g) == 0);
-
-  q.wakes_this_frame = q.budget;
-  for (i = 0; i < 50; i++)
-    assert(sj_wake_fifo_on_wake(&q, &dummy_sim1, 500000u + i, 1, 0) == 1);
-  assert(q.map_size == 50u);
-  sj_wake_fifo_on_frame_begin(&q, &dummy_sim2);
-  assert(q.map_size == 0);
-  assert(q.wakes_this_frame == 0);
-
-  sj_wake_fifo_free(&q);
-  printf("[PASS] Opt 20C: SjWakeFifo (1060-entity 16-frame drain, dedup, sleep-cancel, churn, clear)\n");
 }
 
 /* =========================================================================
@@ -557,21 +399,25 @@ static void test_opt22_transform_and_inv(void)
     if (k % 5 == 0) scale[0] = -scale[0];
     if (k % 7 == 0) scale[2] = -scale[2];
     float rot = randf_range(-6.283185f, 6.283185f);
-    float s = sinf(rot), c = cosf(rot);
+    float deg = rot / 0.017453292519943295f;
+    float r_stock = (deg * 3.141592653589793f) / 180.0f;
+    float s = sinf(r_stock), c = cosf(r_stock);
 
     float T[16] = { 1,0,0,pos[0], 0,1,0,pos[1], 0,0,1,pos[2], 0,0,0,1 };
     float S[16] = { scale[0],0,0,0, 0,scale[1],0,0, 0,0,scale[2],0, 0,0,0,1 };
     float R[16] = { c,0,s,0, 0,1,0,0, -s,0,c,0, 0,0,0,1 };
-    float TS[16], refM[16], loc[16], inv[16], prod[16];
+    float TS[16], refM[16], refInv[16], loc[16], inv[16], prod[16];
 
     sj_mat4_mul(TS, T, S);
     sj_mat4_mul(refM, TS, R);
+    sj_mat4_inv(refInv, refM);
     sj_transform_compute_trs_inv(pos, scale, rot, loc, inv);
 
     for (i = 0; i < 16; i++) {
       float err = fabsf(loc[i] - refM[i]);
       if (err > max_err_trs) max_err_trs = err;
-      assert(err < 1e-4f);
+      assert(loc[i] == refM[i]);
+      assert(inv[i] == refInv[i]);
     }
 
     sj_mat4_mul(prod, loc, inv);
@@ -753,7 +599,6 @@ static void test_opt23_tag_and_bitstream(void)
 
 int main(void)
 {
-  test_opt20c_wake_pacer();
   test_opt21a_capsule_capsule();
   test_opt21b_capsule_plane();
   test_opt21cd_aabb();

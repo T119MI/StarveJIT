@@ -8,6 +8,34 @@ For performance testing, see the [visible-client stress runner](stress/README.md
 
 The suite checks the debugger timeline and new lines in the local game logs across all active shards, including time spent migrating. The exit code can indicate failure even when each scene passes. Check `suite_errors` in the JSON report for errors outside individual scenes. The per-scene crash counters cover only that scene's active shard and the client.
 
+## Offline Linux and Windows parity checks
+
+Run the [dedicated server checks](parity/run.py) on the native target OS. Use a fresh results path and a parent folder with one complete installation per build returned by `tools.dst_build.get_supported_build_ids()`. For example, `$SERVERS/768736/` needs its own `version.txt`, `bin64/` and `data/databundles/scripts.zip`. The runner verifies the build and file hashes before starting any game. Each test installation has its own mods directory. On Linux it links the contents of the data directory individually so that the server resolves `../mods` within the test installation.
+
+```sh
+export STARVEJIT_REPORTS=0
+make dst
+python3 tests/dst_gameplay/parity/run.py --dst-dir "$SERVERS" --matrix /tmp/parity-release-1
+```
+
+An unsuccessful check fails the matrix. Independent builds and shard controls continue, with the runtime and failing shard named in the log. A shutdown message alone cannot certify a clean exit.
+
+The matrix records stock, JIT and interpreter observations, numeric inputs and ordered diagnostics per build. Linux adds a JIT control with Opt 70D disabled. Each build also runs both shard controls. Pass `--libs /path/to/pgo_out` for a staged Linux build. On Windows build with `make dst-win64` first, then use the same Python command with local paths.
+
+For a focused rerun against one complete installation, use the following commands. The historical probe filename applies to all enabled versions. Build 765779 reports its missing pool, tick-rate and skating APIs separately and excludes retired Transform cases that stock cannot safely evaluate.
+
+```sh
+python3 tests/dst_gameplay/parity/run.py --dst-dir "$SERVERS/768736" --stock
+python3 tests/dst_gameplay/parity/run.py --dst-dir "$SERVERS/768736"
+python3 tests/dst_gameplay/parity/run_768513_probes.py --dst-dir "$SERVERS/768736" --with-luna-control
+```
+
+For one-mode recordings made with `--mode` and `--output`, compare changes with `python3 tests/dst_gameplay/parity/compare.py stock.json candidate.json --baseline previous.json`. Use the same build, scripts, suite and runtime mode for both candidates.
+
+Each shard invocation generates a private Master and Caves cluster on loopback with an empty mods directory, temporary storage and crash reporting disabled. The default run verifies injection on both shards. The stock control runs the same assertions in the original runtime.
+
+The Master checks the worm brain's food choice by executing its EAT action once with a dense inventory and five times with slots inserted in order 1, 4, 3. Each trial verifies which item was consumed. The Master also exercises mixed NetVar setters, a second `SetPristine()`, listener changes during dispatch, warmed tag checks, 200 short-lived wakes, replacement shapes, sustained and masked contacts, and the moondial's actual moonstorm drops. Three ordinary saves check the secondary clock, boss and Merm King state. The runner copies both save directories **before shutdown** and opens the copies in two stock servers to verify both chest counts. A final shutdown save could otherwise conceal a missed Caves update.
+
 ## Quick Start
 
 1. Start the live Server + Win64 Client rig (if not already running):

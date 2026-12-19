@@ -1,15 +1,15 @@
 # StarveJIT Architecture Map
 
-Single-stop lookup from any **Opt #**, **VM subsystem**, **Verifier (#1–#8)**, or **tool** to its exact file path (DST Build `765779` 64-bit). All `*.inc` slices are compiled via their thin single-TU `.c` unity driver for zero `.text` diff.
+Look up a subsystem, optimization, verifier or tool by its source file. The [release manifest](../dst/builds/active_build.json) lists the active and compatible 64-bit DST builds.
 
 ## 1. Top-Level Directory Map
 
 | Path | Role |
 |---|---|
 | `vm/src/` | LuaJIT 2.1 VM (`-DSTARVEJIT=1`) + StarveJIT unity slices in `mjit/`, `profiler/`, `luac51/` and verifiers `sj_*_verify.h`. |
-| `dst/` | DST integration: `inject/`, `opt/` (`linux/`, `win64_engine/`, `win64_client/`), `plugins/`, `telemetry/`, `reporter/`, `oracle/`, `scripts/`. Build artifacts go to `build/dst/`. |
+| `dst/` | DST integration: `builds/` (authoritative per-build `build.json` + `bindings.json` + generated `*.inc` slices), `inject/`, `opt/` (`linux/`, `win64_engine/`, `win64_client/`), `plugins/`, `telemetry/`, `reporter/`, `oracle/`, `scripts/`. Build artifacts go to `build/dst/`. |
 | `tests/` | Domain-grouped tests (`tests/README.md`): `conformance/{core,gc,jit,mjit,rounds}/`, `c_api/{vm,dst_linux,dst_win64,plugins}/`, `dst/`, `fuzz/`, `reporter/`, `upstream/luajit/`, `dst_gameplay/` (incl. `stress/{scripts,analysis}/`). |
-| `tools/` | 13 root entries: CLIs (`sjprof.py`, `sjcode.py`, `verify_bin_cfg.py`, `verify_win64_rvas.py`, `check_repo_invariants.py`, `oracle_{diff,run}.py`, `install.{sh,ps1}`, `starvejit-prof`) + packages `bin_cfg/`, `sjprof_lib/`, `release/`. |
+| `tools/` | 14 root entries: CLIs (`sjprof.py`, `sjcode.py`, `verify_bin_cfg.py`, `verify_win64_rvas.py`, `check_repo_invariants.py`, `oracle_{diff,run}.py`, `install.{sh,ps1}`, `starvejit-prof`) + packages `dst_build/`, `bin_cfg/`, `sjprof_lib/`, `release/`. |
 | `docs/` | Architecture & ops guides (`env-vars.md`, `updating-dst-build.md`, `windows-crash-reporting.md`, `machine-code-765779.md`, `oracle-tracing.md`, `stress-765779.md`). |
 | `workshop/` | Client-only Steam Workshop companion mod (`modinfo.lua` is the version SSOT). |
 
@@ -18,7 +18,7 @@ Unity driver: `dst/opt/sj_dst_opt_linux.c` (`dst/opt/sj_dst_opt_linux.h`) → `d
 
 | Slice (`dst/opt/linux/...`) | Opts / Subsystems |
 |---|---|
-| `01_rvas_765779.inc` | All Build `765779` ELF64 PIE `DST_OFF_*` RVAs, macros & shared struct layouts |
+| `01_base_and_rvas.inc` | Base includes, macros, shared struct layouts & active build `active_{meta,linux_rvas}.inc` slices |
 | `02_patch_infra.inc` | Trampoline/detour/vtable patcher + **Opt 1–3** (base patches, allocator/init) |
 | `03_unit_kernels_r22_r34.inc` | Unit-testable kernels Rounds 22–28, 33B, 34B (**Opt 64A–75D**) |
 | `04_unit_kernels_r19_r21_r29.inc` | Unit-testable kernels Rounds 19–21, 29 (**Opt 62A–64B, 70A-2, 72A–72D**) |
@@ -32,9 +32,10 @@ Unity driver: `dst/opt/sj_dst_opt_linux.c` (`dst/opt/sj_dst_opt_linux.h`) → `d
 | `12_db_ext_leaves.inc` | Extended Direct-Bridge leaves Rounds 17–34 (**Opt 60D, 62B-2, 63C, 64B/C, 67D, 68D, 69A, 70E, 71A/F-2, 73E, 74E-1, 75D-1**) |
 | `13_db_register_and_tvalue.inc` | **Opt 73E** zero-Lua-API TValue hooks + `sj_dst_opt_linux_register_direct()` |
 | `14_entity_lifecycle_empu.inc` | **Opt 14** (`FixedUpdate`), **Opt 15/16** (`RM3`/`mAwakeEntities`), **Opt 46B/C, 51B, 57, 59B/D-3, 69C** (`EMPU v6`), **Opt 70B/73C-2/74F-2** |
-| `15_spatial_findentities.inc` | **Opt 17/60A/B/61C-D/73B/74D-2** (`SpatialHash`/`FindEntities`), **Opt 44/48B** (`QueryTwoCircles`), **Opt 18** (deferred broadphase), **Opt 20B** |
+| `15_findentities_sort.inc` | **Opt 60A/73B** distance ordering, build 765779 tie permutations and checked reuse of scan indices |
+| `15_spatial_findentities.inc` | **Opt 17/60A/B/61C-D/73B/74D-2** (`SpatialHash`/`FindEntities`), **Opt 44/48B** (`QueryTwoCircles`), **Opt 18** (deferred broadphase and shape replacement), **Opt 20B** |
 | `16_luna_proxies_sleep.inc` | **Opt 23/64B/65A–D** proxies, **Opt 66A** Bullet slab, **Opt 66B/67C** 33 Luna thunks, **Opt 20A/46A/54A/70D/71B** sleep pred |
-| `17a_wake_pacing.inc` | **Opt 20C** (`OnEntityWake` FIFO burst pacing), **Opt 26C/33/59B-2/62C-D/63D/67A/69D-1/71E/75C** |
+| `17a_wake_pacing.inc` | **Opt 20C** (synchronous wake and sleep no-op checks), **Opt 26C/59B-2/62C-D/63D/67A/69D-1/71E/75C** |
 | `17b_bt_step_st.inc` | **Opt 21/21A–D/28A/48A/55A/59C-1/67B/68C/69B/69D-2/70A/74B-1** Bullet single-thread step/narrowphase/AABB |
 | `18_bullet_mt_narrowphase.inc` | **Opt 42/42C/55B–C/59C-2/59D-2/60B-3/70A-2/72A-1/3/74B-3** worker pool, stackless `btQuantizedBvh`, parallel pairs |
 | `19a_bullet_mt_solver.inc` | **Opt 42D/55D/59C-3/71C-2/72A-2/5/73D-2/4** 128-color giant-island parallel constraint solver |
@@ -65,9 +66,10 @@ Client-Exclusive Hooks: `dst/opt/sj_dst_opt_win64.c` (`dst/opt/sj_dst_opt_win64.
 | Slice (`dst/opt/win64_client/...`) | Opts / Subsystems |
 |---|---|
 | `01_host_kernels.inc` | Host-runnable pure-C kernels (Bullet adj, **Opt 7** BloomCull, **Opt 8** UniformCache, **Opt 9A**) |
-| `02_client_hooks_base.inc` | Client-only RVAs, detour/trampoline patcher, shared Win64 client hook state |
+| `02_client_hooks_base.inc` | Generated version-specific client data, detour/trampoline patcher, shared Win64 client hook state |
 | `03_opt3_netpace.inc` | **Opt 3** (`OnFramePacket` atomic FIFO NetPace + `PhysDefer` frame-budgeted Bullet wake) |
 | `04_opt7_8_bloom_gles2_init.inc` | **Opt 7** (Bloom occluder culling), **Opt 8/8B** (GLES2 UniformCache + BoneTrim), `sj_dst_opt_win64_install()` |
+| `sj_anim_mesh_win64.h`, `sj_anim_mesh_gl_win64.h`, `sj_anim_stencil_win64.h` | Optional mesh cache, shader handling, child draws, stencil and opacity passes |
 
 ## 4. VM Core StarveJIT Subsystems (`vm/src/`)
 
@@ -92,6 +94,7 @@ Client-Exclusive Hooks: `dst/opt/sj_dst_opt_win64.c` (`dst/opt/sj_dst_opt_win64.
 | **Out-of-Process Crash Reporter** | `dst/reporter/` (`CMakeLists.txt`, `dsn.txt`, `monitor*.{hpp,cpp}`, `report.{hpp,cpp}`, `log.cpp`, `transport.{hpp,cpp}`) |
 | **Real-DST Differential Oracle Tracer** | `dst/oracle/sj_dst_oracle_{linux,win64}.c`, `sj_dst_oracle_{sj,trace}.h` + `tools/oracle_{diff,run}.py` |
 | **User Scripts & Installers** | `dst/scripts/starvejit-dst-{launch,win64-install,win64-uninstall}` & `starvejit-dst-win64-{install,uninstall,diagnose}.bat`; `tools/install.{sh,ps1}` |
+| **Build profiles and dispatch** | `tools/dst_build/cli.py`, `dst/builds/{active_build.json,compat.inc,variant.h}`, `dst/Makefile`, `dst/inject/sj_win64_entry.inc` and Linux profile constructors. See [updating DST](updating-dst-build.md). |
 | **Static CFG, RVA & Repo Invariants** | `tools/verify_bin_cfg.py` → `tools/bin_cfg/{c_parser,rva_specs,binary_disasm,check_a_abi,check_b_nofpr,check_c_reentry,runner}.py`; `tools/verify_win64_rvas.py`; `tools/check_repo_invariants.py` (versions, `.bat`/`.ps1` encodings, Workshop BBCode, modularity budgets) |
 | **Profiler & Codegen Tooling** | `tools/sjprof.py` (`tools/starvejit-prof`) → `tools/sjprof_lib/{models,parser,analytics,report,cli}.py` + `exporters/`; `tools/sjcode.py` |
 | **Release, PGO & Workshop Tooling** | `tools/release/` (`build_pgo.sh`, `build_reporter.ps1`, `stage_reporter.sh`, `package_release.sh`, `package_workshop.sh`, `publish_workshop.py`, `reporter_symbols.py`) |

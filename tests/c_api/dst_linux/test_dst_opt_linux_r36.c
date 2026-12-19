@@ -16,6 +16,7 @@
 #include "luajit.h"
 #include "lj_obj.h"
 #include "sj_dst_opt_linux.h"
+#include "builds/active_meta.inc"
 
 /* New guard kernels & unit-test shims exported by sj_dst_opt_linux.c */
 extern int sj_dir_ent_retire_is_nonreentrant_v2(const void *netcomp,
@@ -421,7 +422,7 @@ static void test_v117_setrot_and_setfaced_linux(void)
   CHECK(sj_opt_ut_setrot_check_leaf_safe(tr) == 1,
         "Linux SetRotation safe entity (phys, NULL waker) -> 1");
 
-  *(void **)(phys + 0x20) = waker;
+  *(void **)(phys + SJ_PHYS_LIN_OFF_WAKER) = waker;
   waker[0x68] = 0u;
   CHECK(sj_opt_ut_setrot_check_leaf_safe(tr) == 1,
         "Linux SetRotation safe entity (phys, disabled waker) -> 1");
@@ -987,14 +988,14 @@ static void test_round2_track2a_linux(void)
     memset(comp, 0, sizeof(comp));
     memset(body, 0, sizeof(body));
     memset(ent, 0, sizeof(ent));
-    *(void **)(comp + 0x18) = ent;
-    *(void **)(comp + 0x78) = body;
+    *(void **)(comp + SJ_PHYS_LIN_OFF_OWNER_ENT) = ent;
+    *(void **)(comp + SJ_PHYS_LIN_OFF_BODY) = body;
 
     /* Baseline epochs */
     sj_opt_ut_flush_batch_invalidate_lua(1, NULL, &ep_pw0, &ep_ew0);
 
     /* (a) Sleep (want==0, in_bullet==1, notify_lua==0): skipped sleep -> ZERO invalidation */
-    comp[0xa4] = 0u; /* want = 0 */
+    comp[SJ_PHYS_LIN_OFF_ACTIVE] = 0u; /* want = 0 */
     *(void **)(body + 0xc0) = (void *)(uintptr_t)0x1234; /* in_bullet = 1 */
     ents_v = 1; ew_v = 1; es_v = 1;
     g_r2_phys_orig_calls = 0;
@@ -1034,7 +1035,7 @@ static void test_round2_track2a_linux(void)
     ep_pw0 = ep_pw1; ep_ew0 = ep_ew1;
 
     /* (d) Wake (want==1, wake_skip_installed==1): skipped wake leaves batch hot! */
-    comp[0xa4] = 1u; /* want = 1 */
+    comp[SJ_PHYS_LIN_OFF_ACTIVE] = 1u; /* want = 1 */
     *(void **)(body + 0xc0) = NULL; /* !in_bullet && !in_defer */
     ents_v = 1; ew_v = 1; es_v = 1;
     g_r2_phys_orig_calls = 0;
@@ -1500,7 +1501,7 @@ static void test_round3_dst_engine_linux(void)
     *(void **)(ent_a + 0xc8) = sim; *(uint32_t *)(ent_a + 0x08) = 3001u;
     *(void **)(ent_b + 0xc8) = sim; *(uint32_t *)(ent_b + 0x08) = 3002u;
     *(void **)(ent_c + 0xc8) = sim; *(uint32_t *)(ent_c + 0x08) = 3003u;
-    *(void **)(comp_a + 0x18) = ent_a; *(void **)(comp_a + 0x78) = body_a;
+    *(void **)(comp_a + SJ_PHYS_LIN_OFF_OWNER_ENT) = ent_a; *(void **)(comp_a + SJ_PHYS_LIN_OFF_BODY) = body_a;
     *(void **)(comp_b + 0x18) = ent_b;
     *(void **)(comp_c + 0x18) = ent_c;
 
@@ -1534,7 +1535,7 @@ static void test_round3_dst_engine_linux(void)
       g_r3_nested.class_idx_fn = class_idx_fn;
       g_r3_nested.is_wake_mode = 1;
       g_r3_nested.saw_batch_active_in_lua = -1;
-      comp_a[0xa4] = 1u; /* want = 1 */
+      comp_a[SJ_PHYS_LIN_OFF_ACTIVE] = 1u; /* want = 1 */
       *(void **)(body_a + 0xc0) = NULL; /* !in_bullet */
 
       sj_opt_ut_phys_update_active_hook(comp_a, 1u, r3_mock_orig_phys_reentrant,
@@ -1571,7 +1572,7 @@ static void test_round3_dst_engine_linux(void)
       g_r3_nested.class_idx_fn = class_idx_fn;
       g_r3_nested.is_wake_mode = 0;
       g_r3_nested.saw_batch_active_in_lua = -1;
-      comp_a[0xa4] = 0u; /* want = 0 */
+      comp_a[SJ_PHYS_LIN_OFF_ACTIVE] = 0u; /* want = 0 */
       *(void **)(body_a + 0xc0) = (void *)(uintptr_t)0x1234; /* in_bullet = 1 */
 
       sj_opt_ut_phys_update_active_hook(comp_a, 1u, r3_mock_orig_phys_reentrant,

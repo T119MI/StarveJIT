@@ -29,6 +29,7 @@
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -43,45 +44,20 @@
 #include "lualib.h"
 #include "luajit.h"
 #include "sj_dst_bindings.h"
+#include "sj_dst_env.h"
 #include "sj_dst_plugins.h"
 #include "sj_dst_opt_linux.h"
 #include "sj_reporter_linux.h"
 #ifdef STARVEJIT_ORACLE_TRACE
 #include "sj_dst_oracle_sj.h"
-#define DST_OFF_LL_REQUIRE 0x43a5f0UL
 #endif
 
-/* DST Dedicated Server Linux x86-64 build 765779 GNU Build-ID */
-static const uint8_t DST_BUILD_ID_765779[20] = {
-  0xf8, 0xa0, 0xfb, 0x2c, 0xa6, 0xc3, 0x6a, 0x0f, 0x98, 0x18,
-  0x6e, 0x6e, 0xb3, 0xf9, 0xf3, 0x5d, 0x97, 0x78, 0xb7, 0x6e
-};
+#include "../builds/active_linux_hooks.inc"
 
 static uintptr_t g_pie_base = 0;
 static uintptr_t g_tramp_base = 0;
 static size_t g_tramp_size = 0;
 static int g_dst_hooked = 0;
-
-/* Klei original library openers & VFS file loader (pure Lua 5.1 C API -> ABI-safe on StarveJIT) */
-#define DST_OFF_LUAOPEN_IO      0x430c60UL
-#define DST_OFF_LUAOPEN_OS      0x431340UL
-#define DST_OFF_LUAOPEN_PACKAGE 0x43b1f0UL
-#define DST_OFF_LUAL_LOADFILE   0x42f370UL
-/* Klei native debug.traceback (db_errorfb) and engine error-flag getter. */
-#define DST_OFF_DB_ERRORFB      0x435fd0UL
-#define DST_OFF_LUA_GETERROR    0x423b10UL
-/* Klei custom thread-local PCG32 srand/rand shared by WorldSim and math.random */
-#define DST_OFF_KLEI_SRAND   0x34af10UL
-#define DST_OFF_KLEI_RAND    0x34af50UL
-/* Klei native cProfiler::Push / cScopedProfile::ctor / cProfiler::Pop & simluaproxy.cpp */
-#define DST_OFF_PROF_PUSH    0x34aec0UL
-#define DST_OFF_PROF_SCOPED  0x34aee0UL
-#define DST_OFF_PROF_POP     0x34aa40UL
-#define DST_OFF_SIMLUA_FILE  0x449d30UL
-/* Klei lua_gc, lua_set_gc_time_budget, and cSimulation::UpdateGC LUA_GCCOLLECT return site */
-#define DST_OFF_LUA_GC               0x421370UL
-#define DST_OFF_SET_GC_TIME_BUDGET   0x425a40UL
-#define DST_OFF_UPDATEGC_COLLECT_RET 0x19ccf3UL
 
 static float g_dst_gc_budget_sec = 0.001f;
 static int g_dst_gc_budget_armed = 0;
@@ -296,26 +272,19 @@ static void sj_segv_handler(int sig, siginfo_t *si, void *uctx)
 static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
 {
   lua_State *L = NULL;
-  const char *own_alloc_env = getenv("STARVEJIT_DST_OWN_ALLOC");
-  const char *jit_env = getenv("STARVEJIT_DST_JIT");
-  const char *auto_gc_env = getenv("STARVEJIT_DST_AUTO_GC");
-  int jit_on = !(jit_env && strcmp(jit_env, "0") == 0);
-  int own_alloc = (!own_alloc_env || strcmp(own_alloc_env, "0") != 0);
-  int auto_gc = (auto_gc_env && auto_gc_env[0] && strcmp(auto_gc_env, "0") != 0);
+  int jit_on = !sj_env_is_false("STARVEJIT_DST_JIT");
+  int own_alloc = !sj_env_is_false("STARVEJIT_DST_OWN_ALLOC");
+  int auto_gc = sj_env_is_true("STARVEJIT_DST_AUTO_GC");
   char patches[128];
 
   {
-    const char *eopt = getenv("STARVEJIT_DST_ENGINE_OPT");
-    const char *db = getenv("STARVEJIT_DST_DIRECT_BRIDGE");
-    const char *nomo = getenv("STARVEJIT_NO_MALLOPT");
-    int has_opt = !(eopt && strcmp(eopt, "0") == 0);
-    int has_db = !(db && strcmp(db, "0") == 0);
-    int has_mo = !(nomo && nomo[0] && strcmp(nomo, "0") != 0);
-    snprintf(patches, sizeof(patches), "%s%s%s%s%s",
+    int has_opt = !sj_env_is_false("STARVEJIT_DST_ENGINE_OPT");
+    int has_db = !sj_env_is_false("STARVEJIT_DST_DIRECT_BRIDGE");
+    int has_mo = !sj_env_is_true("STARVEJIT_NO_MALLOPT");
+    snprintf(patches, sizeof(patches), "%s%s%s",
              has_opt ? "linux_server_opts" : "disabled",
              has_db ? ",direct_bridge" : "",
-             has_mo ? ",mallopt" : "",
-             "", "");
+             has_mo ? ",mallopt" : "");
   }
   sj_report_start_linux(jit_on, own_alloc, auto_gc, g_pie_base,
                         g_tramp_base, g_tramp_size, patches);
@@ -340,11 +309,8 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
 #ifdef STARVEJIT_HAS_DISALLOW_BYTECODE
   /* Mirror Klei DST's unconditional LoadHeader rejection of \x1b bytecode
      unless explicitly opted out via STARVEJIT_DST_ALLOW_BYTECODE=1. */
-  if (L) {
-    const char *allow_bc = getenv("STARVEJIT_DST_ALLOW_BYTECODE");
-    int allow_bc_on = (allow_bc && allow_bc[0] && strcmp(allow_bc, "0") != 0);
-    starvejit_set_disallow_bytecode(L, !allow_bc_on);
-  }
+  if (L)
+    starvejit_set_disallow_bytecode(L, !sj_env_is_true("STARVEJIT_DST_ALLOW_BYTECODE"));
 #endif
 #ifdef STARVEJIT_HAS_RODATA_RANGE
   if (L && g_pie_base)
@@ -355,12 +321,12 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
     sj_dst_opt_linux_register_direct(L);
 #endif
 
-  if (L && !getenv("STARVEJIT_DST_AUTO_GC")) {
+  if (L && !auto_gc) {
     /* Mirror Klei's persistent L+0xc0 == 0 default (auto-GC disabled unless
        lua_gc(L, 8, 1) / -alternate_gc is requested). */
     starvejit_gc_set_auto(L, 0);
   }
-  if (L && jit_env && strcmp(jit_env, "0") == 0) {
+  if (L && !jit_on) {
     luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
   }
 #ifdef STARVEJIT_ORACLE_TRACE
@@ -444,12 +410,8 @@ static void sj_dst_openlibs(lua_State *L)
   /* Dedicated Server defaults to plugins OFF unless STARVEJIT_DST_PLUGINS=1. */
   sj_dst_plugins_init(L, 0, NULL);
 
-  {
-    const char *jit_env = getenv("STARVEJIT_DST_JIT");
-    if (jit_env && strcmp(jit_env, "0") == 0) {
-      luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
-    }
-  }
+  if (sj_env_is_false("STARVEJIT_DST_JIT"))
+    luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
 
 #ifdef STARVEJIT_HAS_DIRECT_REENTRY_CB
   starvejit_set_direct_reentry_cb(L, sj_direct_reentry_cb_linux);
@@ -524,8 +486,36 @@ static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc)
   return rc;
 }
 
+/* The Linux server can initialize Steam in offline mode but skip its
+** normal SDK shutdown when logged out. At process exit the SDK's worker
+** must stop before its queues are destroyed. The pipe, unlike the Steam
+** user handle, is cleared by SteamGameServer_Shutdown on these builds.
+** Weak imports keep unrelated child processes independent of Steam. */
+extern int32_t SteamGameServer_GetHSteamPipe(void) __attribute__((weak));
+extern void SteamGameServer_Shutdown(void) __attribute__((weak));
+
+static void sj_finish_steam_server(void)
+{
+  if (SteamGameServer_GetHSteamPipe() != 0) {
+    SteamGameServer_Shutdown();
+    fprintf(stderr, "[StarveJIT] Closed the remaining Steam game server connection.\n");
+  }
+}
+
+static void sj_register_steam_cleanup(void)
+{
+  if (atexit(sj_finish_steam_server) != 0)
+    fprintf(stderr, "[StarveJIT] Could not register Steam game server cleanup.\n");
+}
+
 static void sj_dst_lua_close(lua_State *L)
 {
+  static pthread_once_t cleanup = PTHREAD_ONCE_INIT;
+  /* A world reload also closes Lua. Register only after the SDK is live,
+  ** and defer cleanup until the game has finished all its own Steam calls. */
+  if (SteamGameServer_GetHSteamPipe && SteamGameServer_Shutdown &&
+      SteamGameServer_GetHSteamPipe() != 0)
+    pthread_once(&cleanup, sj_register_steam_cleanup);
 #ifdef STARVEJIT_ORACLE_TRACE
   sj_oracle_flush();
 #endif
@@ -625,7 +615,7 @@ static void sj_dst_register_debug_getsize(lua_State *L)
      (0xa5008: lua_setfield(L, LUA_GLOBALSINDEX, "Account")). Preserve exact stack! */
 }
 
-/* --- Hook table for DST Dedicated Server 765779 -------------------------- */
+/* --- Hook table for active DST Dedicated Server build ------------------- */
 
 typedef struct HookEntry {
   uintptr_t offset;
@@ -633,174 +623,9 @@ typedef struct HookEntry {
   const char *name;
 } HookEntry;
 
-static const HookEntry g_hooks_765779[] = {
-  /* DST C++ helpers touching PUC-Rio Lua 5.1 internals */
-  { 0x1c54f0, (void *)sj_dst_set_io_sandboxed,       "dst_set_io_sandboxed" },
-  { 0x1c8960, (void *)sj_dst_register_debug_getsize, "dst_register_debug_getsize" },
-
-  /* DST native C++ cProfiler::Push / cScopedProfile / cProfiler::Pop */
-  { DST_OFF_PROF_PUSH,   (void *)sj_dst_prof_push,   "dst_profiler_push" },
-  { DST_OFF_PROF_SCOPED, (void *)sj_dst_prof_push,   "dst_profiler_scoped_push" },
-  { DST_OFF_PROF_POP,    (void *)sj_dst_prof_pop,    "dst_profiler_pop" },
-
-  /* lapi.o */
-  { 0x41ffc0, (void *)lua_checkstack,        "lua_checkstack" },
-  { 0x420060, (void *)lua_xmove,             "lua_xmove" },
-  { 0x4200d0, (void *)sj_dst_atpanic_hook,   "lua_atpanic" },
-  { 0x4200f0, (void *)lua_newthread,         "lua_newthread" },
-  { 0x420140, (void *)lua_gettop,            "lua_gettop" },
-  { 0x420160, (void *)lua_settop,            "lua_settop" },
-  { 0x4201c0, (void *)lua_remove,            "lua_remove" },
-  { 0x420210, (void *)lua_insert,            "lua_insert" },
-  { 0x420250, (void *)lua_replace,           "lua_replace" },
-  { 0x420320, (void *)lua_pushvalue,         "lua_pushvalue" },
-  { 0x420350, (void *)lua_type,              "lua_type" },
-  { 0x420370, (void *)lua_typename,          "lua_typename" },
-  { 0x420390, (void *)lua_iscfunction,       "lua_iscfunction" },
-  { 0x4203c0, (void *)lua_isnumber,          "lua_isnumber" },
-  { 0x420420, (void *)lua_isstring,          "lua_isstring" },
-  { 0x420450, (void *)lua_rawequal,          "lua_rawequal" },
-  { 0x4204a0, (void *)lua_equal,             "lua_equal" },
-  { 0x420500, (void *)lua_lessthan,          "lua_lessthan" },
-  { 0x420550, (void *)lua_tonumber,          "lua_tonumber" },
-  { 0x4205b0, (void *)lua_tointeger,         "lua_tointeger" },
-  { 0x420610, (void *)lua_toboolean,         "lua_toboolean" },
-  { 0x420650, (void *)lua_tolstring,         "lua_tolstring" },
-  { 0x4206f0, (void *)lua_objlen,            "lua_objlen" },
-  { 0x420760, (void *)lua_tocfunction,       "lua_tocfunction" },
-  { 0x420790, (void *)lua_touserdata,        "lua_touserdata" },
-  { 0x4207c0, (void *)lua_tothread,          "lua_tothread" },
-  { 0x4207e0, (void *)lua_topointer,         "lua_topointer" },
-  { 0x420840, (void *)lua_pushnil,           "lua_pushnil" },
-  { 0x420860, (void *)lua_pushnumber,        "lua_pushnumber" },
-  { 0x420880, (void *)lua_pushinteger,       "lua_pushinteger" },
-  { 0x4208b0, (void *)lua_pushlstring,       "lua_pushlstring" },
-  { 0x420920, (void *)lua_pushstring,        "lua_pushstring" },
-  { 0x420970, (void *)lua_pushvfstring,      "lua_pushvfstring" },
-  { 0x4209c0, (void *)lua_pushfstring,       "lua_pushfstring" },
-  { 0x420ab0, (void *)lua_pushcclosure,      "lua_pushcclosure" },
-  { 0x420b80, (void *)lua_pushboolean,       "lua_pushboolean" },
-  { 0x420ba0, (void *)lua_pushlightuserdata, "lua_pushlightuserdata" },
-  { 0x420bc0, (void *)lua_pushthread,        "lua_pushthread" },
-  { 0x420bf0, (void *)lua_gettable,          "lua_gettable" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x420c20, (void *)sj_trace_lua_getfield, "lua_getfield" },
-#else
-  { 0x420c20, (void *)lua_getfield,          "lua_getfield" },
-#endif
-  { 0x420cb0, (void *)lua_rawget,            "lua_rawget" },
-  { 0x420ce0, (void *)lua_rawgeti,           "lua_rawgeti" },
-  { 0x420d20, (void *)lua_createtable,       "lua_createtable" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x420d90, (void *)sj_trace_lua_getmetatable, "lua_getmetatable" },
-  { 0x420df0, (void *)sj_trace_lua_getfenv,      "lua_getfenv" },
-#else
-  { 0x420d90, (void *)lua_getmetatable,      "lua_getmetatable" },
-  { 0x420df0, (void *)lua_getfenv,           "lua_getfenv" },
-#endif
-  { 0x420e60, (void *)lua_settable,          "lua_settable" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x420e90, (void *)sj_trace_lua_setfield, "lua_setfield" },
-#else
-  { 0x420e90, (void *)lua_setfield,          "lua_setfield" },
-#endif
-  { 0x420f20, (void *)lua_rawset,            "lua_rawset" },
-  { 0x420fa0, (void *)lua_rawseti,           "lua_rawseti" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x421020, (void *)sj_trace_lua_setmetatable, "lua_setmetatable" },
-  { 0x421100, (void *)sj_trace_lua_setfenv,      "lua_setfenv" },
-  { 0x4211a0, (void *)sj_trace_lua_call,         "lua_call" },
-#else
-  { 0x421020, (void *)lua_setmetatable,      "lua_setmetatable" },
-  { 0x421100, (void *)lua_setfenv,           "lua_setfenv" },
-  { 0x4211a0, (void *)lua_call,              "lua_call" },
-#endif
-  { 0x421200, (void *)sj_dst_pcall_hook,     "lua_pcall" },
-  { 0x4212b0, (void *)sj_dst_load_hook,      "lua_load" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x421320, (void *)sj_trace_lua_dump,     "lua_dump" },
-#else
-  { 0x421320, (void *)lua_dump,              "lua_dump" },
-#endif
-  { 0x421360, (void *)lua_status,            "lua_status" },
-  { 0x421370, (void *)sj_dst_gc,             "lua_gc" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x4214c0, (void *)sj_trace_lua_error,    "lua_error" },
-#else
-  { 0x4214c0, (void *)lua_error,             "lua_error" },
-#endif
-  { 0x4214e0, (void *)lua_next,              "lua_next" },
-  { 0x421520, (void *)lua_concat,            "lua_concat" },
-  { 0x4215c0, (void *)lua_newuserdata,       "lua_newuserdata" },
-  { 0x421650, (void *)lua_getupvalue,        "lua_getupvalue" },
-  { 0x4216c0, (void *)lua_setupvalue,        "lua_setupvalue" },
-  { 0x421770, (void *)starvejit_setfuncsource, "lua_setfuncsource" },
-  { 0x4217d0, (void *)starvejit_getfuncsource, "lua_getfuncsource" },
-
-  /* lgc.o */
-  { DST_OFF_SET_GC_TIME_BUDGET, (void *)sj_dst_set_gc_time_budget, "lua_set_gc_time_budget" },
-
-  /* ldebug.o */
-  { 0x422170, (void *)lua_sethook,           "lua_sethook" },
-  { 0x4221a0, (void *)lua_gethook,           "lua_gethook" },
-  { 0x4221b0, (void *)lua_gethookmask,       "lua_gethookmask" },
-  { 0x4221c0, (void *)lua_gethookcount,      "lua_gethookcount" },
-  { 0x4221d0, (void *)lua_getstack,          "lua_getstack" },
-  { 0x422260, (void *)lua_getlocal,          "lua_getlocal" },
-  { 0x4222c0, (void *)lua_setlocal,          "lua_setlocal" },
-  { 0x422320, (void *)lua_getinfo,           "lua_getinfo" },
-
-  /* lstate.o */
-  { 0x429a50, (void *)sj_dst_newstate,       "lua_newstate" },
-  { 0x429cb0, (void *)sj_dst_lua_close,      "lua_close" },
-  { 0x429d40, (void *)sj_dst_is_io_sandboxed, "lua_is_io_sandboxed" },
-
-  /* lauxlib.o (excluding Klei's VFS luaL_loadfile at 0x42f370, which calls hooked lua_load) */
-  { 0x42e2e0, (void *)luaL_where,            "luaL_where" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x42e380, (void *)sj_trace_lual_error,   "luaL_error" },
-  { 0x4239f0, (void *)sj_trace_lua_resume,   "lua_resume" },
-#else
-  { 0x42e380, (void *)luaL_error,            "luaL_error" },
-#endif
-  { 0x42e470, (void *)luaL_argerror,         "luaL_argerror" },
-  { 0x42e570, (void *)luaL_typerror,         "luaL_typerror" },
-  { 0x42e5c0, (void *)luaL_newmetatable,     "luaL_newmetatable" },
-  { 0x42e640, (void *)luaL_checkudata,       "luaL_checkudata" },
-  { 0x42e6e0, (void *)luaL_checkstack,       "luaL_checkstack" },
-  { 0x42e730, (void *)luaL_checktype,        "luaL_checktype" },
-  { 0x42e780, (void *)luaL_checkany,         "luaL_checkany" },
-  { 0x42e7d0, (void *)luaL_checklstring,     "luaL_checklstring" },
-  { 0x42e820, (void *)luaL_optlstring,       "luaL_optlstring" },
-  { 0x42e890, (void *)luaL_checkoption,      "luaL_checkoption" },
-  { 0x42e930, (void *)luaL_checknumber,      "luaL_checknumber" },
-  { 0x42e9b0, (void *)luaL_optnumber,        "luaL_optnumber" },
-  { 0x42ea00, (void *)luaL_checkinteger,     "luaL_checkinteger" },
-  { 0x42ea60, (void *)starvejit_dst_checkboolean, "luaL_checkboolean" },
-  { 0x42eab0, (void *)starvejit_dst_optboolean,   "luaL_optboolean" },
-  { 0x42eaf0, (void *)luaL_optinteger,       "luaL_optinteger" },
-  { 0x42eb30, (void *)luaL_getmetafield,     "luaL_getmetafield" },
-  { 0x42ebc0, (void *)luaL_callmeta,         "luaL_callmeta" },
-  { 0x42ec30, (void *)luaL_findtable,        "luaL_findtable" },
-  { 0x42ed70, (void *)luaL_openlib,          "luaL_openlib" },
-  { 0x42ef00, (void *)luaL_register,         "luaL_register" },
-  { 0x42ef10, (void *)luaL_prepbuffer,       "luaL_prepbuffer" },
-  { 0x42ef50, (void *)luaL_addlstring,       "luaL_addlstring" },
-  { 0x42efc0, (void *)luaL_pushresult,       "luaL_pushresult" },
-  { 0x42eff0, (void *)luaL_gsub,             "luaL_gsub" },
-  { 0x42f110, (void *)luaL_addvalue,         "luaL_addvalue" },
-  { 0x42f1f0, (void *)luaL_buffinit,         "luaL_buffinit" },
-  { 0x42f210, (void *)luaL_ref,              "luaL_ref" },
-  { 0x42f300, (void *)luaL_unref,            "luaL_unref" },
-#ifdef STARVEJIT_ORACLE_TRACE
-  { 0x42f660, (void *)sj_trace_lual_loadbuffer, "luaL_loadbuffer" },
-  { 0x42f6b0, (void *)sj_trace_lual_loadstring, "luaL_loadstring" },
-#else
-  { 0x42f660, (void *)sj_dst_loadbuffer_hook,  "luaL_loadbuffer" },
-  { 0x42f6b0, (void *)sj_dst_loadstring_hook,  "luaL_loadstring" },
-#endif
-  { 0x42f720, (void *)sj_dst_openlibs,       "luaL_openlibs" },
-};
+#define SJ_EMIT_LINUX_HOOK_TABLE 1
+#include "../builds/active_linux_hooks.inc"
+#undef SJ_EMIT_LINUX_HOOK_TABLE
 
 /* --- ELF Build-ID discovery ---------------------------------------------- */
 
@@ -880,20 +705,20 @@ __attribute__((constructor))
 static void starvejit_dst_inject_init(void)
 {
   MainExeInfo exe;
-  size_t nhooks = sizeof(g_hooks_765779) / sizeof(g_hooks_765779[0]);
+  size_t nhooks = sizeof(g_hooks_active) / sizeof(g_hooks_active[0]);
   long pagesz = sysconf(_SC_PAGESIZE);
   uintptr_t min_addr = UINTPTR_MAX, max_addr = 0;
   uintptr_t prot_start, prot_end;
   uint8_t *tramp;
   size_t i;
 
-  if (getenv("STARVEJIT_DST_DISABLE")) return;
+  if (sj_env_is_true("STARVEJIT_DST_DISABLE")) return;
 
   memset(&exe, 0, sizeof(exe));
   dl_iterate_phdr(find_main_exe_cb, &exe);
   if (!exe.has_build_id) return;
 
-  if (memcmp(exe.build_id, DST_BUILD_ID_765779, 20) != 0) {
+  if (memcmp(exe.build_id, DST_BUILD_ID_ACTIVE, 20) != 0) {
     /* Not the matched DST Dedicated Server binary (e.g., child helper process). */
     return;
   }
@@ -901,15 +726,11 @@ static void starvejit_dst_inject_init(void)
   g_pie_base = exe.base;
 
 #if defined(__GLIBC__)
-  {
-    const char *no_mo = getenv("STARVEJIT_NO_MALLOPT");
-    if (!(no_mo && no_mo[0] && strcmp(no_mo, "0") != 0)) {
-      /* Round 32B: Retain glibc brk arena across GC/entity cleanup bursts to
-         eliminate repetitive minor page faults & kernel cycles on spawns. */
-      (void)mallopt(M_TRIM_THRESHOLD, 128 * 1024 * 1024);
-      (void)mallopt(M_TOP_PAD, 32 * 1024 * 1024);
-      (void)mallopt(M_MMAP_THRESHOLD, 64 * 1024 * 1024);
-    }
+  if (!sj_env_is_true("STARVEJIT_NO_MALLOPT")) {
+    /* Retain the glibc arena across GC and entity cleanup bursts. */
+    (void)mallopt(M_TRIM_THRESHOLD, 128 * 1024 * 1024);
+    (void)mallopt(M_TOP_PAD, 32 * 1024 * 1024);
+    (void)mallopt(M_MMAP_THRESHOLD, 64 * 1024 * 1024);
   }
 #endif
 
@@ -936,12 +757,12 @@ static void starvejit_dst_inject_init(void)
     }
   }
   for (i = 0; i < nhooks; i++) {
-    uintptr_t addr = g_pie_base + g_hooks_765779[i].offset;
+    uintptr_t addr = g_pie_base + g_hooks_active[i].offset;
     const uint8_t *p = (const uint8_t *)addr;
     if (p[0] != 0xf3 || p[1] != 0x0f || p[2] != 0x1e || p[3] != 0xfa) {
       fprintf(stderr,
               "[StarveJIT] Abort inject: unexpected prologue at %s (0x%lx)\n",
-              g_hooks_765779[i].name, (unsigned long)g_hooks_765779[i].offset);
+              g_hooks_active[i].name, (unsigned long)g_hooks_active[i].offset);
       g_pie_base = 0;
       return;
     }
@@ -956,9 +777,9 @@ static void starvejit_dst_inject_init(void)
   }
 
   for (i = 0; i < nhooks; i++) {
-    uint8_t *site = (uint8_t *)(g_pie_base + g_hooks_765779[i].offset);
+    uint8_t *site = (uint8_t *)(g_pie_base + g_hooks_active[i].offset);
     uint8_t *stub = tramp + i * 16;
-    uintptr_t target = (uintptr_t)g_hooks_765779[i].target;
+    uintptr_t target = (uintptr_t)g_hooks_active[i].target;
     uintptr_t pstart = ((uintptr_t)site) & ~((uintptr_t)pagesz - 1);
     uintptr_t pend = (((uintptr_t)site + 16) + (uintptr_t)pagesz - 1) & ~((uintptr_t)pagesz - 1);
     intptr_t rel;
@@ -1013,16 +834,15 @@ static void starvejit_dst_inject_init(void)
     }
   }
   starvejit_profiler_set_host_info("DST-Server-Linux", g_pie_base);
-  /* Strictly read-only ELF .rodata PT_LOAD segment (0x43d000..0x5138e8),
-     never covering writable .data/.bss. */
-  starvejit_profiler_set_static_range(g_pie_base + 0x43d000UL, 0x0d68e8UL);
+  /* Strictly read-only ELF PT_LOAD segment (.rodata..eh_frame), never covering writable .data/.bss. */
+  starvejit_profiler_set_static_range(g_pie_base + DST_OFF_RODATA_BASE, DST_OFF_RODATA_SIZE);
   /* Route StarveJIT's math.random / math.randomseed through Klei's thread-local
      PCG32 PRNG (shared with DST C++ WorldSim) for 100% worldgen seed parity. */
   starvejit_set_prng_hooks(
       (void (*)(unsigned int))(g_pie_base + DST_OFF_KLEI_SRAND),
       (unsigned int (*)(void))(g_pie_base + DST_OFF_KLEI_RAND),
       4294967295.0);
-  if (getenv("STARVEJIT_DST_DEBUG")) {
+  if (sj_env_is_true("STARVEJIT_DST_DEBUG")) {
     struct sigaction sa;
     g_dst_debug = 1;
     memset(&sa, 0, sizeof(sa));
@@ -1033,10 +853,9 @@ static void starvejit_dst_inject_init(void)
     sigaction(SIGABRT, &sa, NULL);
   }
   {
-    const char *jit_env = getenv("STARVEJIT_DST_JIT");
-    int jit_on = !(jit_env && strcmp(jit_env, "0") == 0);
+    int jit_on = !sj_env_is_false("STARVEJIT_DST_JIT");
     fprintf(stderr,
-            "[StarveJIT] Injected into DST Dedicated Server (build 765779): "
+            "[StarveJIT] Injected into DST Dedicated Server (build " SJ_DST_TARGET_BUILD_STR "): "
             "%zu Lua 5.1 C API entrypoints redirected -> StarveJIT (JIT=%s)\n",
             nhooks, jit_on ? "ON" : "OFF");
   }

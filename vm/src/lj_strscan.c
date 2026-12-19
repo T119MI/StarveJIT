@@ -380,6 +380,13 @@ StrScanFmt lj_strscan_scan(const uint8_t *p, MSize len, TValue *o,
 {
   int32_t neg = 0;
   const uint8_t *pe = p + len;
+#ifdef STARVEJIT
+  /* Lua 5.1 numeric conversions stop at the first NUL. Keep the C/FFI
+  ** scanner length-delimited and its binary literal extension private. */
+  int extended = (opt & (STRSCAN_OPT_C|STRSCAN_OPT_LL)) != 0;
+#else
+  int extended = 1;
+#endif
 
   /* Remove leading space, parse sign and non-numbers. */
   if (LJ_UNLIKELY(!lj_char_isdigit(*p))) {
@@ -397,7 +404,7 @@ StrScanFmt lj_strscan_scan(const uint8_t *p, MSize len, TValue *o,
 	p += 3;
       }
       while (lj_char_isspace(*p)) p++;
-      if (*p || p < pe) return STRSCAN_ERROR;
+      if (*p || (extended && p < pe)) return STRSCAN_ERROR;
       o->u64 = tmp.u64;
       return STRSCAN_NUM;
     }
@@ -421,7 +428,7 @@ StrScanFmt lj_strscan_scan(const uint8_t *p, MSize len, TValue *o,
       if (*p == '0') {
 	if (casecmp(p[1], 'x'))
 	  base = 16, cmask = LJ_CHAR_XDIGIT, p += 2;
-	else if (casecmp(p[1], 'b'))
+	else if (extended && casecmp(p[1], 'b'))
 	  base = 2, cmask = LJ_CHAR_DIGIT, p += 2;
       }
       for ( ; ; p++) {
@@ -536,7 +543,7 @@ StrScanFmt lj_strscan_scan(const uint8_t *p, MSize len, TValue *o,
       while (lj_char_isspace(*p)) p++;
       if (*p) return STRSCAN_ERROR;
     }
-    if (p < pe) return STRSCAN_ERROR;
+    if (extended && p < pe) return STRSCAN_ERROR;
 
     /* Fast path for decimal 32 bit integers. */
     if (fmt == STRSCAN_INT && base == 10 &&
@@ -615,25 +622,47 @@ int LJ_FASTCALL lj_strscan_number(GCstr *str, TValue *o)
 #endif
 
 #ifdef STARVEJIT
-/* Apply MSVCR90.dll strtod() rounding on already-validated decimal float
-** strings (STARVEJIT-62). Pure-C, zero-dependency, called only when
-** G(L)->sj_msvcr90_strtod != 0. */
-void sj_strscan_apply_msvcr90(const char *s, MSize len, TValue *o)
+/* Apply MSVCR90.dll strtod() + Lua 5.1 luaO_str2d rules on already-validated
+** numeric strings (STARVEJIT-62). Pure-C, zero-dependency, called only when
+** G(L)->sj_msvcr90_strtod != 0. Returns 0 when MSVCR90 rejects the input
+** (C99 hex floats 0x...p..., inf/infinity, nan). */
+int sj_strscan_apply_msvcr90(const char *s, MSize len, TValue *o)
 {
   const char *p = s, *pe = s + len;
   const char *start;
-  int is_dec_float = 0;
+  int is_dec_float = 0, neg = 0;
   MSize body_len;
   while (p < pe && lj_char_isspace((unsigned char)*p)) p++;
-  if (p < pe && (*p == '+' || *p == '-')) p++;
-  if (p >= pe) return;
-  /* Exclude inf/nan, hex 0x..., and binary 0b... */
-  if (*p >= 'A') return;
-  if (*p == '0' && p + 1 < pe &&
-      (((p[1] | 0x20) == 'x') || ((p[1] | 0x20) == 'b')))
-    return;
+  if (p < pe && (*p == '+' || *p == '-')) neg = (*p++ == '-');
+  if (p >= pe) return 0;
+  /* MSVCR90.dll strtod() is C89: reject inf/infinity and nan. */
+  if (*p >= 'A') return 0;
+  if (*p == '0' && p + 1 < pe && ((p[1] | 0x20) == 'x')) {
+    uint64_t acc = 0;
+    uint32_t value;
+    p += 2;
+    if (p >= pe || !lj_char_isxdigit((unsigned char)*p))
+      return 0;
+    /* Win64 DST luaO_str2d falls back to MSVCR90 strtoul(s, &endptr, 16),
+    ** where unsigned long is 32-bit and overflow saturates to UINT32_MAX
+    ** before two's-complement negation. */
+    do {
+      uint32_t d = (uint32_t)(unsigned char)*p++;
+      d = (d <= '9') ? (d - '0') : ((d | 0x20u) - 'a' + 10u);
+      if (acc <= UINT32_MAX)
+        acc = (acc << 4) | d;
+    } while (p < pe && lj_char_isxdigit((unsigned char)*p));
+    while (p < pe && lj_char_isspace((unsigned char)*p)) p++;
+    if (p < pe && *p) return 0;
+    value = acc > UINT32_MAX ? UINT32_MAX : (uint32_t)acc;
+    if (neg) value = 0u - value;
+    setnumV(o, (lua_Number)value);
+    return 1;
+  }
+  if (*p == '0' && p + 1 < pe && ((p[1] | 0x20) == 'b'))
+    return 0;
   start = p;
-  while (p < pe && !lj_char_isspace((unsigned char)*p)) {
+  while (p < pe && *p && !lj_char_isspace((unsigned char)*p)) {
     char ch = *p;
     if (ch == '.' || ch == 'e' || ch == 'E')
       is_dec_float = 1;
@@ -645,18 +674,18 @@ void sj_strscan_apply_msvcr90(const char *s, MSize len, TValue *o)
     double d = sj_msvcr90_strtod(s, &endp, NULL);
     if (endp >= p) {
       while (endp < pe && lj_char_isspace((unsigned char)*endp)) endp++;
-      if (endp == pe && d == d)
+      if ((endp == pe || !*endp) && d == d)
         setnumV(o, d);
     }
   }
+  return 1;
 }
 
 int LJ_FASTCALL lj_strscan_num_msvcr90(GCstr *str, TValue *o)
 {
   if (!lj_strscan_num(str, o))
     return 0;
-  sj_strscan_apply_msvcr90(strdata(str), str->len, o);
-  return 1;
+  return sj_strscan_apply_msvcr90(strdata(str), str->len, o);
 }
 #endif
 

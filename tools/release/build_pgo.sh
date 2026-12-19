@@ -18,10 +18,10 @@
 #   tools/release/build_pgo.sh [options]
 #     --repo DIR       Source StarveJIT checkout (default: repo root)
 #     --out DIR        Output directory for built artifacts (default: <repo>/pgo_out)
-#     --work DIR       Scratch/profile directory (default: /tmp/starvejit_pgo_build)
+#     --work DIR       Parent for a private scratch directory (default: $TMPDIR or /tmp)
 #     --mode pgo|lto   Build mode: full 3-stage PGO+LTO (default) or 1-stage LTO only
 #     --jobs N         Parallel make jobs (default: 2)
-#     --dst-bin DIR    DST Dedicated Server bin64 directory
+#     --dst-bin DIR    Dedicated Server bin64 directory (repeat for each supported build)
 #     --storage DIR    Isolated DST persistent_storage_root for Stage 2 training
 #     --port PORT      DST server port in [10998..11018] for LAN training (default: 11015)
 #     --cpus LIST      CPU affinity for training (default: 0-3)
@@ -33,10 +33,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 OUT_DIR=""
-WORK_DIR="/tmp/starvejit_pgo_build_$$"
+WORK_PARENT="${TMPDIR:-/tmp}"
 MODE="pgo"
 JOBS="${MAKE_JOBS:-2}"
 DST_BIN_DIR="${STARVEJIT_DST_BIN_DIR:-}"
+DST_TRAIN_DIRS=()
 STORAGE_DIR=""
 DST_PORT="11015"
 CPU_LIST="0-3"
@@ -48,10 +49,16 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --repo)       REPO_DIR="$(cd "$2" && pwd)"; shift 2 ;;
     --out)        OUT_DIR="$2"; shift 2 ;;
-    --work)       WORK_DIR="$2"; shift 2 ;;
+    --work)       WORK_PARENT="$2"; shift 2 ;;
     --mode)       MODE="$2"; shift 2 ;;
     --jobs|-j)    JOBS="$2"; shift 2 ;;
-    --dst-bin)    DST_BIN_DIR="$2"; shift 2 ;;
+    --dst-bin)
+      if [[ ! -x "$2/dontstarve_dedicated_server_nullrenderer_x64" ]]; then
+        echo "Missing Linux dedicated server in $2" >&2
+        exit 2
+      fi
+      DST_TRAIN_DIRS+=("$(cd "$2" && pwd)")
+      shift 2 ;;
     --storage)    STORAGE_DIR="$2"; shift 2 ;;
     --port)       DST_PORT="$2"; shift 2 ;;
     --cpus)       CPU_LIST="$2"; shift 2 ;;
@@ -69,7 +76,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "$DST_BIN_DIR" ]]; then
+if [[ ${#DST_TRAIN_DIRS[@]} -eq 0 && -z "$DST_BIN_DIR" ]]; then
   DST_BIN_DIR="$(python3 - <<'PY' 2>/dev/null || true
 import os, re
 roots = [
@@ -97,6 +104,10 @@ PY
 )"
 fi
 
+if [[ ${#DST_TRAIN_DIRS[@]} -eq 0 && -n "$DST_BIN_DIR" ]]; then
+  DST_TRAIN_DIRS+=("$DST_BIN_DIR")
+fi
+
 if [[ -z "$OUT_DIR" ]]; then
   OUT_DIR="$REPO_DIR/pgo_out"
 fi
@@ -105,27 +116,35 @@ if [[ "$MODE" != "pgo" && "$MODE" != "lto" ]]; then
   exit 2
 fi
 
+if [[ -n "$STORAGE_DIR" && ! -d "$STORAGE_DIR/DoNotStarveTogether/DSTDebugger/Master" ]]; then
+  echo "Missing DoNotStarveTogether/DSTDebugger/Master in $STORAGE_DIR" >&2
+  exit 2
+fi
+if [[ "$MODE" == pgo && "$SKIP_DST" == 0 && ${#DST_TRAIN_DIRS[@]} == 0 ]]; then
+  echo "No DST server found. Provide --dst-bin or request standalone training with --skip-dst." >&2
+  exit 2
+fi
+
+# Only remove the directory this invocation created. --work can be shared.
+mkdir -p -- "$OUT_DIR" "$WORK_PARENT"
+OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
+WORK_PARENT="$(cd "$WORK_PARENT" && pwd -P)"
+WORK_DIR="$(mktemp -d "$WORK_PARENT/starvejit-pgo.XXXXXXXX")"
 cleanup() {
-  if [[ "$KEEP_WORK" -eq 0 && -d "$WORK_DIR" ]]; then
-    rm -rf "$WORK_DIR"
+  if [[ "$KEEP_WORK" -eq 0 ]]; then
+    rm -rf -- "$WORK_DIR"
+  else
+    echo "[build_pgo] Kept work directory $WORK_DIR"
   fi
 }
 trap cleanup EXIT
 
-mkdir -p "$WORK_DIR" "$OUT_DIR"
-OUT_DIR="$(cd "$OUT_DIR" && pwd)"
-WORK_DIR="$(cd "$WORK_DIR" && pwd)"
-
-# Copy source into isolated work tree so we never dirty or race the caller's repo.
+# Include local source edits in either a checkout or an unpacked source tree.
 SRC_WORK="$WORK_DIR/src"
-mkdir -p "$SRC_WORK"
-if [[ -d "$REPO_DIR/.git" ]]; then
-  # Copy tracked working-tree state (including uncommitted local edits) cleanly.
-  tar -C "$REPO_DIR" --exclude='.git' --exclude='./build' --exclude='./dist' --exclude='pgo_out' --exclude='*.o' --exclude='*.gcda' -cf - . \
-    | tar -C "$SRC_WORK" -xf -
-else
-  cp -a "$REPO_DIR/." "$SRC_WORK/"
-fi
+mkdir "$SRC_WORK"
+tar -C "$REPO_DIR" --exclude='.git' --exclude='./build' --exclude='./dist' \
+  --exclude='pgo_out' --exclude="$(basename "$WORK_DIR")" --exclude='*.o' --exclude='*.gcda' -cf - . \
+  | tar -C "$SRC_WORK" -xf -
 
 VM_DIR="$SRC_WORK/vm/src"
 DST_DIR="$SRC_WORK/dst"
@@ -138,6 +157,7 @@ build_all() {
   local vm_ldflags="$2"
   local dst_cflags="$3"
   local dst_ldflags="$4"
+  local vm_exe_flags="${5:-}"
 
   make -C "$VM_DIR" clean >/dev/null
   make -C "$DST_DIR" clean >/dev/null
@@ -147,7 +167,7 @@ build_all() {
     XCFLAGS="$VM_XCFLAGS" \
     TARGET_AR="$AR_BIN rcus" \
     TARGET_CFLAGS="$vm_cflags" \
-    TARGET_LDFLAGS="$vm_ldflags" \
+    TARGET_LDFLAGS="$vm_ldflags $vm_exe_flags" \
     TARGET_SHLDFLAGS="$vm_ldflags"
 
   mkdir -p "$SRC_WORK/bin" "$SRC_WORK/lib"
@@ -181,12 +201,16 @@ else
   PGO_GEN="-fprofile-generate=$PROF_DIR -fprofile-update=atomic"
   PGO_USE="-fprofile-use=$PROF_DIR -fprofile-correction"
 
+  # Pull the entire archive into the training CLI. Otherwise ld omits
+  # embedder-only objects (including lib_buffer and sj_dst_core_fast) and
+  # GCC never sees their static counters, even though the .so was trained.
   echo "[build_pgo] Stage 1/3: Building instrumented LTO+PGO ($JOBS jobs)..."
   build_all \
     "$COMMON_OPT $PGO_GEN" \
     "$COMMON_LD $PGO_GEN" \
     "$COMMON_OPT $PGO_GEN -Wall -Wextra -fPIC -DSTARVEJIT=1 -I$VM_DIR -I$DST_DIR" \
-    "-shared $COMMON_LD $PGO_GEN -L$SRC_WORK/lib -lstarvejit -ldl -Wl,-rpath,'\$\$ORIGIN'"
+    "-shared $COMMON_LD $PGO_GEN -L$SRC_WORK/lib -lstarvejit -ldl -Wl,-rpath,'\$\$ORIGIN'" \
+    "-Wl,--whole-archive,libluajit.a,--no-whole-archive"
 
   # Link a dynamic CLI driver against libstarvejit.so so standalone Lua training
   # populates *_dyn.gcda (shared library) in addition to *.gcda (static library).
@@ -215,27 +239,43 @@ else
     done
   done
 
-  if [[ "$SKIP_DST" -eq 0 && -x "$DST_BIN_DIR/dontstarve_dedicated_server_nullrenderer_x64" ]]; then
+  # Train each compiled engine with its own game data and disposable save.
+  for index in "${!DST_TRAIN_DIRS[@]}"; do
+    if [[ "$SKIP_DST" -ne 0 ]]; then break; fi
+    DST_BIN_DIR="${DST_TRAIN_DIRS[$index]}"
     echo "[build_pgo] Stage 2B/3: Multi-scene headless DST training (1,060-entity Spawn+Snow+Find+Cleanup)..."
-    TRAIN_STORAGE="$WORK_DIR/dst_storage"
-    if [[ -n "$STORAGE_DIR" && -d "$STORAGE_DIR" ]]; then
-      cp -a "$STORAGE_DIR" "$TRAIN_STORAGE"
-    elif [[ -d "$HOME/.klei/DoNotStarveTogether/DSTDebugger" ]]; then
-      mkdir -p "$TRAIN_STORAGE/DoNotStarveTogether"
-      cp -a "$HOME/.klei/DoNotStarveTogether/DSTDebugger" "$TRAIN_STORAGE/DoNotStarveTogether/"
+    TRAIN_STORAGE="$WORK_DIR/dst_storage_$index"
+    if [[ -n "$STORAGE_DIR" ]]; then
+      cp -aL "$STORAGE_DIR" "$TRAIN_STORAGE"
     else
-      echo "  [WARN] No DST storage directory found; skipping Stage 2B DST training (pass --storage DIR)."
-      SKIP_DST=1
+      # Synthesize a clean offline training cluster so Stage 2B works on any machine.
+      mkdir -p "$TRAIN_STORAGE/DoNotStarveTogether/DSTDebugger/Master"
+      cat > "$TRAIN_STORAGE/DoNotStarveTogether/DSTDebugger/cluster.ini" << 'CEOF'
+[GAMEPLAY]
+game_mode = survival
+max_players = 2
+pause_when_empty = false
+[NETWORK]
+cluster_name = StarveJITPGOTrain
+offline_cluster = true
+lan_only_cluster = true
+[MISC]
+console_enabled = true
+[SHARD]
+shard_enabled = false
+CEOF
+      cat > "$TRAIN_STORAGE/DoNotStarveTogether/DSTDebugger/Master/worldgenoverride.lua" << 'WEOF'
+return {override_enabled=true,worldgen_preset="SURVIVAL_TOGETHER",settings_preset="SURVIVAL_TOGETHER",overrides={world_size="small"}}
+WEOF
     fi
 
-    if [[ "$SKIP_DST" -eq 0 ]]; then
-      # Patch isolated training ports in scratch storage copy.
-      ST_CL="$TRAIN_STORAGE/DoNotStarveTogether/DSTDebugger"
-      if [[ -f "$ST_CL/cluster.ini" ]]; then
-        sed -i 's/master_port = .*/master_port = 11296/' "$ST_CL/cluster.ini"
-        sed -i 's/pause_when_empty = true/pause_when_empty = false/' "$ST_CL/cluster.ini"
-      fi
-      cat > "$ST_CL/Master/server.ini" << EOF
+    # Patch isolated training ports in scratch storage copy.
+    ST_CL="$TRAIN_STORAGE/DoNotStarveTogether/DSTDebugger"
+    if [[ -f "$ST_CL/cluster.ini" ]]; then
+      sed -i 's/master_port = .*/master_port = 11296/' "$ST_CL/cluster.ini"
+      sed -i 's/pause_when_empty = true/pause_when_empty = false/' "$ST_CL/cluster.ini"
+    fi
+    cat > "$ST_CL/Master/server.ini" << EOF
 [NETWORK]
 server_port = $DST_PORT
 
@@ -252,8 +292,8 @@ authentication_port = 8995
 encode_user_path = true
 EOF
 
-      TRAIN_LUA="$WORK_DIR/train_dst.lua"
-      cat > "$TRAIN_LUA" << 'LUAEOF'
+    TRAIN_LUA="$WORK_DIR/train_dst.lua"
+    cat > "$TRAIN_LUA" << 'LUAEOF'
 local prof = require("starvejit.profiler")
 local function train_cycle(tag)
   rawset(_G, "_sj_s1060", nil)
@@ -263,13 +303,11 @@ local function train_cycle(tag)
     for i = 1, n do
       local a = (i / n) * math.pi * 2 + (i % 7) * 0.03
       local r = r0 + ((i * 37) % 100) / 100 * (r1 - r0)
-      local e = SpawnPrefab(prefab)
-      if e then
-        e.Transform:SetPosition(math.cos(a) * r, 0, math.sin(a) * r)
-        if e.components.health then e.components.health:SetInvincible(true) end
-        if fn then fn(e) end
-        spawned[#spawned + 1] = e
-      end
+      local e = assert(SpawnPrefab(prefab), "Training failed to spawn " .. prefab)
+      e.Transform:SetPosition(math.cos(a) * r, 0, math.sin(a) * r)
+      if e.components.health then e.components.health:SetInvincible(true) end
+      if fn then fn(e) end
+      spawned[#spawned + 1] = e
     end
   end
   ring("pigman", 160, 6, 22)
@@ -333,38 +371,47 @@ else
 end
 LUAEOF
 
-      python3 - "$SRC_WORK" "$DST_BIN_DIR" "$TRAIN_STORAGE" "$TRAIN_LUA" "$DST_PORT" "$CPU_LIST" << 'PYEOF'
+    python3 - "$SRC_WORK" "$DST_BIN_DIR" "$TRAIN_STORAGE" "$TRAIN_LUA" "$DST_PORT" "$CPU_LIST" << 'PYEOF'
 import os, shutil, subprocess, sys, time
+from pathlib import Path
 
 src_work, dst_dir, storage, train_lua, port, cpus = sys.argv[1:7]
+sys.path.insert(0, str(Path(src_work) / "tests/dst_gameplay/parity"))
+from staging import lua_quote, resolve_and_verify_dst_root, verify_linux_injection_banner
+
+_, bundle, _, _ = resolve_and_verify_dst_root(Path(dst_dir))
+print("[build_pgo] Training verified DST build", bundle.build_id, flush=True)
 golden = storage + "_golden"
 shutil.copytree(storage, golden)
 done = False
 
 for attempt in range(1, 4):
     if attempt > 1:
-        shutil.rmtree(storage, ignore_errors=True)
+        shutil.rmtree(storage)
         shutil.copytree(golden, storage)
     env = os.environ.copy()
     env["LD_PRELOAD"] = f"{src_work}/lib/libstarvejit_dst.so"
     env["LD_LIBRARY_PATH"] = f"{src_work}/lib:" + env.get("LD_LIBRARY_PATH", "")
     env["STARVEJIT_REPORTS"] = "0"
+    env["STARVEJIT_DST_JIT"] = "1"
     env["STARVEJIT_MJIT"] = "1"
     cmd = [
-        "taskset", "-c", cpus,
+        "timeout", "--kill-after=10s", "120s", "taskset", "-c", cpus,
         "./dontstarve_dedicated_server_nullrenderer_x64",
         "-persistent_storage_root", storage,
         "-conf_dir", "DoNotStarveTogether",
         "-cluster", "DSTDebugger",
         "-shard", "Master",
         "-offline",
+        "-bind_ip", "127.0.0.1",
+        "-skip_update_server_mods",
         "-console",
         "-port", port,
     ]
     p = subprocess.Popen(cmd, cwd=dst_dir, env=env, stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     booted = False
-    t0 = time.time()
+    banner = ""
     tail = []
     for line in p.stdout:
         tail.append(line.rstrip())
@@ -372,26 +419,30 @@ for attempt in range(1, 4):
             tail.pop(0)
         if "[StarveJIT]" in line or "TRAIN_" in line or "SOCKET_PORT_ALREADY_IN_USE" in line:
             print("  [DST]", line.rstrip(), flush=True)
+        if "[StarveJIT] Injected into DST" in line:
+            banner = line.rstrip()
         if "SOCKET_PORT_ALREADY_IN_USE" in line:
-            p.kill()
+            p.terminate()
+            p.wait(timeout=15)
             sys.exit(1)
-        if not booted and ("[Shard] Shard server started" in line or "Sim paused" in line):
+        if not booted and (
+            "[Shard] Shard server started" in line
+            or "Sim paused" in line
+            or "Telling Client our new session identifier:" in line
+        ):
             booted = True
             time.sleep(0.8)
             try:
-                p.stdin.write(f'dofile("{train_lua}")\n')
+                p.stdin.write(f'dofile({lua_quote(train_lua)})\n')
                 p.stdin.flush()
             except BrokenPipeError:
                 break
         if "TRAIN_ALL_DONE" in line:
             done = True
-        if time.time() - t0 > 120:
-            print("  [DST] Training timeout!", flush=True)
-            p.terminate()
-            break
-    rc = p.wait(timeout=30)
+    rc = p.wait()  # GNU timeout also bounds a silent process with an open pipe.
     # Profile counters are flushed on normal exit, after TRAIN_ALL_DONE.
     if done and rc == 0:
+        verify_linux_injection_banner(banner, bundle.build_id, jit=True)
         break
     done = False
     print(f"  [DST] Attempt {attempt} incomplete (rc={rc}, booted={booted}), retrying...", flush=True)
@@ -402,8 +453,7 @@ if not done:
     print("  [DST] Training failed after 3 attempts", file=sys.stderr)
     sys.exit(1)
 PYEOF
-    fi
-  fi
+  done
 
   echo "[build_pgo] Collected profiles: total=$(find "$PROF_DIR" -name '*.gcda' | wc -l) dyn=$(find "$PROF_DIR" -name '*_dyn.gcda' | wc -l) dst=$(find "$PROF_DIR" -name '*sj_dst_*.gcda' | wc -l)"
 

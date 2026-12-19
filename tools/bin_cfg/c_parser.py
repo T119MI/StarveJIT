@@ -35,8 +35,11 @@ def read_repo_file(
     rel_path: str,
     git_rev: Optional[str],
     _seen: Optional[Set[str]] = None,
+    overrides: Optional[Dict[str, str]] = None,
 ) -> str:
     norm_rel = posixpath.normpath(rel_path.replace("\\", "/"))
+    if overrides:
+        norm_rel = overrides.get(norm_rel, norm_rel)
     seen = set() if _seen is None else _seen
     if norm_rel in seen:
         raise ValueError(f"Circular .inc include detected: {norm_rel}")
@@ -48,7 +51,7 @@ def read_repo_file(
         m = _LOCAL_INC_RE.match(line.rstrip("\r\n"))
         if m:
             inc_rel = posixpath.normpath(posixpath.join(base_dir, m.group(1)))
-            child = read_repo_file(repo, inc_rel, git_rev, next_seen)
+            child = read_repo_file(repo, inc_rel, git_rev, next_seen, overrides)
             out.append(child)
             if child and not child.endswith("\n"):
                 out.append("\n")
@@ -61,12 +64,13 @@ def read_repo_file_any(
     repo: pathlib.Path,
     candidates: Sequence[str],
     git_rev: Optional[str],
+    overrides: Optional[Dict[str, str]] = None,
 ) -> str:
     """Read the first existing candidate path (supports pre/post-refactor git revisions)."""
     last_err: Optional[Exception] = None
     for rel_path in candidates:
         try:
-            return read_repo_file(repo, rel_path, git_rev)
+            return read_repo_file(repo, rel_path, git_rev, overrides=overrides)
         except (FileNotFoundError, subprocess.CalledProcessError) as exc:
             last_err = exc
     assert last_err is not None
@@ -426,10 +430,25 @@ def extract_typedefs_in_text(text: str) -> Dict[str, Tuple[str, str]]:
     return res
 
 
-def extract_struct_offsets_from_c(body: str) -> Set[int]:
+def parse_c_int_macros(src: str) -> Dict[str, int]:
+    """Extract simple hex/decimal `#define SJ_*` offset/constant macros from expanded C text."""
+    clean = strip_c_comments_keep_strings(src)
+    out: Dict[str, int] = {}
+    for m in re.finditer(
+        r"^\s*#define\s+(SJ_[A-Za-z0-9_]+)\s+(0x[0-9a-fA-F]+|\d+)[uUlL]*\b",
+        clean,
+        re.M,
+    ):
+        out[m.group(1)] = int(m.group(2), 0)
+    return out
+
+
+def extract_struct_offsets_from_c(
+    body: str, macro_offsets: Optional[Dict[str, int]] = None
+) -> Set[int]:
     """
     Extract all constant byte offsets accessed via pointer arithmetic or indexing
-    in C guard/wrapper code: e.g. `ent + 0xd0`, `ent[0x1b1]`, `em + 0x220`.
+    in C guard/wrapper code: e.g. `ent + 0xd0`, `ent[0x1b1]`, `comp + SJ_PHYS_LIN_OFF_BODY`.
     """
     offs: Set[int] = set()
     # Match `ident + 0xNN` or `ident + NN` (hex preferred, ignore tiny 0/1/2/3/4/8 loop steps unless hex)
@@ -442,4 +461,9 @@ def extract_struct_offsets_from_c(body: str) -> Set[int]:
         v = int(m.group(1), 16)
         if 0x04 <= v <= 0x2000:
             offs.add(v)
+    if macro_offsets:
+        for m in re.finditer(r"(?:\+\s*|\[\s*)(SJ_[A-Za-z0-9_]+)\b", body):
+            v = macro_offsets.get(m.group(1))
+            if v is not None and 0x04 <= v <= 0x2000:
+                offs.add(v)
     return offs

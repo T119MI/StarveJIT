@@ -175,10 +175,10 @@ set "FB_SENV=production"
 if defined SENTRY_ENVIRONMENT set "FB_SENV=%SENTRY_ENVIRONMENT%"
 set "FB_URL=https://sentry.io/api/4512590054490112/envelope/"
 if defined SJ_DIAG_FB_URL set "FB_URL=%SJ_DIAG_FB_URL%"
-set "FB_AUTH=Sentry sentry_version=7, sentry_key=424d44c0c132cfd93d926effa825c44e, sentry_client=starvejit-diagnose/1.2.7"
+set "FB_AUTH=Sentry sentry_version=7, sentry_key=424d44c0c132cfd93d926effa825c44e, sentry_client=starvejit-diagnose/1.2.8"
 for %%F in ("%~1") do set "FB_LEN=%%~zF"
 echo var fso=new ActiveXObject("Scripting.FileSystemObject"),a=WScript.Arguments;> "%FB_JS%"
-echo var ev='{"event_id":"'+a.Item(0)+'","level":"warning","platform":"other","release":"starvejit@1.2.7","environment":"'+a.Item(1)+'","message":"StarveJIT Windows diagnosis - pure-batch fallback","tags":{"tool":"diagnose","dst.platform":"windows","primary_issue":"POWERSHELL_UNAVAILABLE"},"fingerprint":["StarveJITDiagnose","POWERSHELL_UNAVAILABLE"]}';>> "%FB_JS%"
+echo var ev='{"event_id":"'+a.Item(0)+'","level":"warning","platform":"other","release":"starvejit@1.2.8","environment":"'+a.Item(1)+'","message":"StarveJIT Windows diagnosis - pure-batch fallback","tags":{"tool":"diagnose","dst.platform":"windows","primary_issue":"POWERSHELL_UNAVAILABLE"},"fingerprint":["StarveJITDiagnose","POWERSHELL_UNAVAILABLE"]}';>> "%FB_JS%"
 echo var h='{"event_id":"'+a.Item(0)+'"}\n{"type":"event","length":'+ev.length+'}\n'+ev+'\n{"type":"attachment","filename":"diagnosis-report.txt","attachment_type":"event.attachment","content_type":"text/plain","length":'+a.Item(2)+'}\n';>> "%FB_JS%"
 echo var f=fso.CreateTextFile(a.Item(3),true,false);f.Write(h);f.Close();>> "%FB_JS%"
 echo var n=fso.CreateTextFile(a.Item(4),true,false);n.Write('\n');n.Close();>> "%FB_JS%"
@@ -198,16 +198,29 @@ $ErrorActionPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$SJ_RELEASE = '1.2.7'
+$SJ_RELEASE = '1.2.8'
 $DEFAULT_DSN = 'https://424d44c0c132cfd93d926effa825c44e@sentry.io/4512590054490112'
 
-# Expected Steam Build 765779 Win64 PE fingerprints (matches dst/sj_dst_inject_win64.c)
-$EXP_CLIENT_TS   = [uint32]0x6b0f537a
-$EXP_CLIENT_SIZE = [uint32]0x00773000
-$EXP_CLIENT_EP   = [uint32]0x004acb7c
-$EXP_SERVER_TS   = [uint32]0x6b0f53a4
-$EXP_SERVER_SIZE = [uint32]0x006d4000
-$EXP_SERVER_EP   = [uint32]0x0043a0ac
+# BEGIN GENERATED DST PROFILES
+$SJ_CLIENT_BUILDS = @{
+    '6b25aa3e-00779000-004b1d5c' = '768736'
+    '6b23390c-00779000-004b1d8c' = '768513'
+    '6b0f537a-00773000-004acb7c' = '765779'
+}
+$SJ_SERVER_BUILDS = @{
+    '6b25aa2e-006da000-0043e85c' = '768736'
+    '6b2338df-006da000-0043e8ac' = '768513'
+    '6b0f53a4-006d4000-0043a0ac' = '765779'
+}
+# END GENERATED DST PROFILES
+
+function Get-StarveJitBuild($pe, $profiles) {
+    if ($pe.ValidPe -and $pe.MachineRaw -eq 0x8664) {
+        $key = '{0:x8}-{1:x8}-{2:x8}' -f $pe.TimeDateStamp, $pe.SizeOfImage, $pe.EntryPoint
+        if ($profiles.ContainsKey($key)) { return $profiles[$key] }
+    }
+    return 'mismatch'
+}
 
 $workDir   = $env:SJ_DIAG_WORK
 $psDoneFlg = $env:SJ_PS_DONE
@@ -1113,7 +1126,7 @@ if (-not $dstDir) {
     }
 }
 if ($wegameDirs.Count -gt 0) {
-    Add-Issue 'WEGAME_BUILD_DETECTED' "WeGame/Rail DST directory detected ($($wegameDirs[0])); StarveJIT only supports Steam Build 765779 x64." "检测到 WeGame/Rail 版饥荒目录（$($wegameDirs[0])），StarveJIT 仅适配 Steam 64 位版本（Build 765779）。"
+    Add-Issue 'WEGAME_BUILD_DETECTED' "WeGame/Rail DST directory detected ($($wegameDirs[0])); StarveJIT supports the 64-bit Steam release." "检测到 WeGame/Rail 版饥荒目录（$($wegameDirs[0])），StarveJIT 仅适配 Steam 64 位版本。"
 }
 
 # ========================================================================
@@ -1157,14 +1170,9 @@ if ($dstDir) {
 
     if ($clientPe.Exists) {
         $clientPe.AuthSig = Get-AuthSigStatus (Join-Path $bin64 'dontstarve_steam_x64.exe')
-        if ($clientPe.ValidPe -and $clientPe.MachineRaw -eq 0x8664 -and
-            $clientPe.TimeDateStamp -eq $EXP_CLIENT_TS -and
-            $clientPe.SizeOfImage -eq $EXP_CLIENT_SIZE -and
-            $clientPe.EntryPoint -eq $EXP_CLIENT_EP) {
-            $buildMatchTag = '765779'
-        } else {
-            $buildMatchTag = 'mismatch'
-            Add-Issue 'BUILD_MISMATCH' ("dontstarve_steam_x64.exe PE fingerprint (ts=0x{0:x8}, img=0x{1:x8}, ep=0x{2:x8}) does not match Steam Build 765779." -f $clientPe.TimeDateStamp, $clientPe.SizeOfImage, $clientPe.EntryPoint) ("dontstarve_steam_x64.exe 指纹与 Steam Build 765779 不匹配（可能为测试分支、未更新、旧版本或非 Steam 版本）。")
+        $buildMatchTag = Get-StarveJitBuild $clientPe $SJ_CLIENT_BUILDS
+        if ($buildMatchTag -eq 'mismatch') {
+            Add-Issue 'BUILD_MISMATCH' ("dontstarve_steam_x64.exe PE fingerprint (ts=0x{0:x8}, img=0x{1:x8}, ep=0x{2:x8}) does not match a supported 64-bit Steam build." -f $clientPe.TimeDateStamp, $clientPe.SizeOfImage, $clientPe.EntryPoint) ("dontstarve_steam_x64.exe 指纹与当前支持的 Steam 版本不匹配（可能为测试分支、未更新、旧版本或非 Steam 版本）。")
         }
     }
 
@@ -1828,8 +1836,10 @@ if ($clientPe -and $clientPe.Exists) {
     [void]$rep.AppendLine(("  bin64\dontstarve_steam_x64.exe: match=$buildMatchTag, pe=$($clientPe.Machine)/$($clientPe.PeType), ts=0x{0:x8}, img=0x{1:x8}, ep=0x{2:x8}, FileVer=$($clientPe.FileVersion), ProdVer=$($clientPe.ProductVersion), size=$($clientPe.Size), sha256=$($clientPe.Sha256), sig=$($clientPe.AuthSig)" -f $clientPe.TimeDateStamp, $clientPe.SizeOfImage, $clientPe.EntryPoint))
 }
 if ($serverPe -and $serverPe.Exists) {
-    $srvMatch = ($serverPe.ValidPe -and $serverPe.MachineRaw -eq 0x8664 -and $serverPe.TimeDateStamp -eq $EXP_SERVER_TS -and $serverPe.SizeOfImage -eq $EXP_SERVER_SIZE -and $serverPe.EntryPoint -eq $EXP_SERVER_EP)
-    [void]$rep.AppendLine(("  bin64\dontstarve_dedicated_server_nullrenderer_x64.exe: match=$srvMatch, pe=$($serverPe.Machine)/$($serverPe.PeType), ts=0x{0:x8}, img=0x{1:x8}, ep=0x{2:x8}, FileVer=$($serverPe.FileVersion), size=$($serverPe.Size), sha256=$($serverPe.Sha256)" -f $serverPe.TimeDateStamp, $serverPe.SizeOfImage, $serverPe.EntryPoint))
+    $serverBuild = Get-StarveJitBuild $serverPe $SJ_SERVER_BUILDS
+    $srvMatch = $serverBuild -ne 'mismatch'
+    if (-not $clientPe.Exists) { $buildMatchTag = $serverBuild }
+    [void]$rep.AppendLine(("  bin64\dontstarve_dedicated_server_nullrenderer_x64.exe: match=$srvMatch, build=$serverBuild, pe=$($serverPe.Machine)/$($serverPe.PeType), ts=0x{0:x8}, img=0x{1:x8}, ep=0x{2:x8}, FileVer=$($serverPe.FileVersion), size=$($serverPe.Size), sha256=$($serverPe.Sha256)" -f $serverPe.TimeDateStamp, $serverPe.SizeOfImage, $serverPe.EntryPoint))
 }
 if ($dbghelpPe -and $dbghelpPe.Exists) {
     [void]$rep.AppendLine(("  bin64\dbghelp.dll: pe=$($dbghelpPe.Machine)/$($dbghelpPe.PeType), ts=0x{0:x8}, img=0x{1:x8}, ep=0x{2:x8}, size=$($dbghelpPe.Size), mtime=$($dbghelpPe.MtimeUtc), zone=$($dbghelpPe.ZoneId), sig=$($dbghelpPe.AuthSig), sha256=$($dbghelpPe.Sha256)" -f $dbghelpPe.TimeDateStamp, $dbghelpPe.SizeOfImage, $dbghelpPe.EntryPoint))

@@ -459,7 +459,7 @@ static TRef fori_arg(jit_State *J, const BCIns *fori, BCReg slot,
 */
 static int rec_for_direction(cTValue *o)
 {
-  return (tvisint(o) ? intV(o) : (int32_t)o->u32.hi) >= 0;
+  return numberVnum(o) > 0;
 }
 
 /* Simulate the runtime behavior of the FOR loop iterator. */
@@ -719,6 +719,15 @@ static void rec_loop_interp(jit_State *J, const BCIns *pc, LoopEvent ev)
       J->loopref = J->cur.nins;
     }
   } else if (ev != LOOPEV_LEAVE) {  /* Side trace enters an inner loop. */
+#ifdef STARVEJIT
+    /* After returning through a caller, yield its back edge to the root
+    ** recorder before repeated tail calls exhaust the unroll budget. */
+    if (J->retdepth > 0 && J->framedepth == 0 && J->tailcalled &&
+        J->loopunroll <= J->tailcalled + 1) {
+      lj_record_stop(J, LJ_TRLINK_INTERP, 0);
+      return;
+    }
+#endif
     J->loopref = J->cur.nins;
     if (--J->loopunroll < 0) {
 #ifdef STARVEJIT
@@ -2684,6 +2693,64 @@ static void sj_arm_g_std(global_State *g, GCtab *g_env)
 }
 #endif
 
+#if defined(STARVEJIT) && LJ_GC64
+/* Specialize the *actual* sequence of fresh record writes, never a guess
+** about which fields a later invocation will assign. The first guard checks
+** the empty shape and its capacity. Each subsequent non-nil store extends
+** that same prefix, so DSE can coalesce the metadata between exit points. */
+static int rec_shape_append(jit_State *J, RecordIndex *ix, GCtab *t)
+{
+  IRRef tab = tref_ref(ix->tab), ref;
+  const SJShape *sh = sj_tab_shape(t);
+  SJShape *next;
+  uint32_t slot = sh->nkeys, cls = sj_tab_shape_capcls(t), n = slot;
+  TRef arr, fr, h, val = ix->val;
+  if (IR(tab)->o != IR_CALLA || IR(tab)->op2 != IRCALL_lj_tab_new_fb_jit ||
+      !sj_tab_shape_is_colo(t) || slot >= sj_shape_caps[cls] ||
+      tabref(t->metatable) || sh->dict_only || !nommstr(J, ix->key) ||
+      J->chain[IR_NEWREF] > tab || J->chain[IR_HREF] > tab ||
+      J->chain[IR_CALLS] > tab || J->chain[IR_CALLL] > tab ||
+      J->sj_last_callxs_mut_ref > tab || J->chain[IR_ASTORE] > tab ||
+      J->chain[IR_USTORE] > tab || J->chain[IR_XSTORE] > tab)
+    return 0;
+  next = sj_shape_find_transition(J2G(J), sh, strV(&ix->keyv));
+  if (!next) return 0;
+  /* Reject escapes, metatable changes, holes and overwrites. */
+  for (ref = J->chain[IR_HSTORE]; ref > tab; ref = IR(ref)->prev) {
+    IRIns *st = IR(ref), *href = IR(st->op1);
+    if (!n || irt_isnil(st->t) || href->o != IR_HREFK ||
+        IR(href->op1)->op1 != tab || IR(href->op1)->op2 != IRFL_TAB_ARRAY ||
+        IR(href->op2)->op2 != --n)
+      return 0;
+  }
+  if (n) return 0;
+  for (ref = J->chain[IR_FSTORE]; ref > tab; ref = IR(ref)->prev) {
+    IRIns *f = IR(IR(ref)->op1);
+    if (f->op1 != tab || (f->op2 != IRFL_TAB_NODE &&
+        f->op2 != IRFL_TAB_FREETOP && f->op2 != IRFL_TAB_BLOOM))
+      return 0;
+  }
+  if (!slot) {
+    TRef ft = emitir(IRTI(IR_FLOAD), ix->tab, IRFL_TAB_FREETOP);
+    emitir(IRTGI(IR_EQ), ft, lj_ir_kint(J, (int32_t)t->sj_freetop_ofs));
+  }
+  if (!LJ_DUALNUM && tref_isinteger(val))
+    val = emitir(IRTN(IR_CONV), val, IRCONV_NUM_INT);
+  arr = emitir(IRT(IR_FLOAD, IRT_PGC), ix->tab, IRFL_TAB_ARRAY);
+  h = emitir(IRT(IR_HREFK, IRT_PGC), arr, lj_ir_kslot(J, ix->key, slot));
+  emitir(IRT(IR_HSTORE, tref_type(val)), h, val);
+  fr = emitir(IRT(IR_FREF, IRT_PGC), ix->tab, IRFL_TAB_NODE);
+  emitir(IRT(IR_FSTORE, IRT_PGC), fr, lj_ir_kkptr(J, &next->nilnode));
+  fr = emitir(IRT(IR_FREF, IRT_PGC), ix->tab, IRFL_TAB_FREETOP);
+  emitir(IRTI(IR_FSTORE), fr, lj_ir_kint(J, (int32_t)sj_shape_make_tag(next->id, cls, 1)));
+  fr = emitir(IRT(IR_FREF, IRT_PGC), ix->tab, IRFL_TAB_BLOOM);
+  emitir(IRTI(IR_FSTORE), fr, lj_ir_kint(J, (int32_t)next->str_bloom));
+  if (tref_isgcv(val)) emitir(IRT(IR_TBAR, IRT_NIL), ix->tab, val);
+  J->needsnap = 1;
+  return 1;
+}
+#endif
+
 /* Record indexed load/store. */
 TRef lj_record_idx(jit_State *J, RecordIndex *ix)
 {
@@ -2967,6 +3034,31 @@ retry_table_idx:
     }
   }
 
+#if defined(SJ_USE_SLAB) && LJ_GC64 && LJ_TARGET_X64
+  /* Clearing an entity from a small wait list repeatedly replaces the
+  ** same tombstone. Use a guarded NEWREF (the normal alias/escape barrier)
+  ** to do that in place. A miss must still leave a real key for next(t,k). */
+  if (tref_istab(ix->key) && ix->val == TREF_NIL) {
+    GCtab *t = tabV(&ix->tabv);
+    if (t->hmask == 1 && !t->asize && !tabref(t->metatable)) {
+      Node *n = noderef(t->node);
+      unsigned live = tvisnil(&n[0].val);
+      if (tvisstr(&n[live].key) && !tvisnil(&n[live].val) &&
+          tvisnil(&n[live^1].val)) {
+        xref = emitir(IRTG(IR_NEWREF, IRT_PGC), ix->tab, ix->key);
+        emitir(IRT(IR_HSTORE, IRT_NIL), xref, TREF_NIL);
+        J->needsnap = 1;
+        return 0;
+      }
+    }
+  }
+#endif
+
+#if defined(STARVEJIT) && LJ_GC64
+  if (ix->val && !tref_isnil(ix->val) && tref_isstr(ix->key) && tref_isk(ix->key) &&
+      sj_tab_is_shaped(tabV(&ix->tabv)) && rec_shape_append(J, ix, tabV(&ix->tabv)))
+    return 0;
+#endif
   /* Record the key lookup. */
   xref = rec_idx_key(J, ix, &rbref, &rbguard);
   xrefop = IR(tref_ref(xref))->o;
@@ -3042,35 +3134,8 @@ retry_table_idx:
       }
     }
 #endif
-#if defined(STARVEJIT) && LJ_GC64 && LJ_TARGET_X64
-    if (tref_isnil(ix->val) && xrefop == IR_HREF) {
-      int hasmm = 0;
-      if (ix->idxchain && mt) {
-        cTValue *mo = lj_tab_getstr(mt, mmname_str(J2G(J), MM_newindex));
-        hasmm = mo && !tvisnil(mo);
-      }
-      if (!hasmm) {
-        /* Non-exiting t[k] = nil delete: avoids EQ/NE(xref, niltv) exits when
-        ** key presence flips; asm_ahustore skips writing to g->nilnode.val.
-        */
-        if (ix->idxchain) {
-          int mmres = lj_record_mm_lookup(J, ix, MM_newindex);
-          lj_assertJ(!mmres, "inconsistent metamethod handling");
-          UNUSED(mmres);
-        }
-        if (tref_isnum(ix->key) && !tref_isk(ix->key))
-          emitir(IRTG(IR_EQ, IRT_NUM), ix->key, ix->key);  /* Guard !NaN. */
-        emitir(IRT(IR_HSTORE, IRT_NIL), xref, TREF_NIL);
-        if (!nommstr(J, ix->key)) {
-          sj_rec_zero_nomm(J, ix->tab);
-          rec_check_mt2_write(J, ix);
-        }
-        rec_invalidate_prop_env(J, ix);
-        J->needsnap = 1;
-        return 0;
-      }
-    }
-#endif
+    /* In 5.1 assigning nil to an absent key can still rehash the table.
+    ** Guard key presence just as for a non-nil store, then insert if absent. */
     if (tvisnil(oldv)) {  /* Previous value was nil? */
       /* Need to duplicate the hasmm check for the early guards. */
       int hasmm = 0;
@@ -3093,17 +3158,6 @@ retry_table_idx:
 #endif
       if (oldv == niltvg(J2G(J))) {  /* Need to insert a new key. */
 	TRef key = ix->key;
-#ifdef STARVEJIT
-	if (tref_isnil(ix->val)) {
-	  /* Storing nil to a missing key (with __newindex already guarded absent)
-	  ** is a semantic no-op: elide IR_NEWREF + IR_HSTORE(nil) to avoid dead
-	  ** hash tombstones and rehashtab() churn, while still guarding !NaN.
-	  */
-	  if (tref_isnum(key) && !tref_isk(key))
-	    emitir(IRTG(IR_EQ, IRT_NUM), key, key);  /* Check for !NaN. */
-	  return 0;
-	}
-#endif
 	if (tref_isinteger(key)) {  /* NEWREF needs a TValue as a key. */
 	  key = emitir(IRTN(IR_CONV), key, IRCONV_NUM_INT);
 	} else if (tref_isnum(key)) {
@@ -3192,9 +3246,10 @@ static IRType rec_next_types(GCtab *t, uint32_t idx)
   if (sj_tab_is_shaped(t)) {
     const SJShape *sh = sj_tab_shape(t);
     const TValue *slots = tvref(t->array);
-    for (; idx < (uint32_t)sh->nkeys; idx++) {
-      if (!tvisnil(&slots[idx]))
-        return IRT_STR + (itype2irt(&slots[idx]) << 8);
+    for (; idx < (uint32_t)sh->span; idx++) {
+      uint32_t slot = sh->order[idx];
+      if (slot != 0xff && !tvisnil(&slots[slot]))
+        return IRT_STR + (itype2irt(&slots[slot]) << 8);
     }
     return IRT_NIL + (IRT_NIL << 8);
   }
@@ -3866,7 +3921,7 @@ static TRef rec_tnew(jit_State *J, uint32_t ah)
   TRef tr;
   if (asize == 0x7ff) asize = 0x801;
 #if defined(STARVEJIT) && LJ_GC64
-  if ((ah == 0 || (!J2G(J)->sj_no_shape && asize == 0 && hbits >= 1u && hbits <= 4u)) &&
+  if ((ah == 0 || (!J2G(J)->sj_no_shape && asize == 0 && hbits >= 1u && hbits <= SJ_SHAPE_MAX_HBITS)) &&
       J2G(J)->sj_tnew_presize && J2G(J)->sj_tnew_fb) {
     uint32_t orig_hbits = hbits;
     GCtab *tpl = lj_tab_tnew_fb_hint(J2G(J), J->fn, J->pc + 1, &asize, &hbits);
@@ -3879,7 +3934,7 @@ static TRef rec_tnew(jit_State *J, uint32_t ah)
     ** never a logical IR_TNEW size. Keep empty TNEW sinkable at varying
     ** closure sites and where no hash capacity was learned. */
     int use_feedback = is_poly_fn || (hbits & 0x80000000u);
-    if (J2G(J)->sj_no_shape) {
+    if (J2G(J)->sj_no_shape || (ah == 0 && !tpl && !(hbits & 0x80000000u))) {
       use_feedback = !is_poly_fn && hbits && hbits <= SJ_TAB_COLO_HASH_MAX;
       asize = hbits = 0;
       tpl = NULL;
@@ -3892,7 +3947,7 @@ static TRef rec_tnew(jit_State *J, uint32_t ah)
       /* Proto-table template cloning: emit IR_TDUP directly, do NOT register in rbchash. */
       return emitir(IRTG(IR_TDUP, IRT_TAB), lj_ir_ktab(J, tpl), 0);
     }
-    if (hbits < orig_hbits) hbits = orig_hbits;
+    if (orig_hbits) { hbits = orig_hbits; asize = 0; }
   }
 #endif
   tr = emitir(IRTG(IR_TNEW, IRT_TAB), asize, hbits);
@@ -4534,6 +4589,18 @@ void lj_record_ins(jit_State *J)
     lj_record_call(J, ra, (ptrdiff_t)rc-1);
     break;
 
+  case BC_FR2: {
+    /* The shift is a rename on trace. Materialize lazily loaded slots
+    ** before the interpreter shuffles its copy. */
+    BCReg top = (BCReg)(J->L->top - J->L->base), i;
+    if (J->baseslot + top + 1 >= LJ_MAX_JSLOTS)
+      lj_trace_err(J, LJ_TRERR_STACKOV);
+    for (i = top; i > ra; i--) J->base[i] = getslot(J, i-1);
+    J->base[ra] = 0;
+    J->maxslot = top+1;
+    break;
+  }
+
   /* L->top is set to L->base+ra+rc+NARGS-1+1. See lj_dispatch_ins(). */
   case BC_CALLM:
     rc = (BCReg)(J->L->top - J->L->base) - ra - LJ_FR2;
@@ -4876,6 +4943,7 @@ static const BCIns *rec_setup_root(jit_State *J)
   case BC_RET1:
     /* No bytecode range check for down-recursive root traces. */
     J->maxslot = ra + bc_d(ins) - 1;
+    J->state = LJ_TRACE_RECORD_1ST;  /* Restart at this return, before unwinding. */
     break;
   case BC_FUNCF:
     /* No bytecode range check for root traces started by a hot call. */
@@ -5032,7 +5100,7 @@ void lj_record_setup(jit_State *J)
     J->pc = rec_setup_root(J);
     /* Note: the loop instruction itself is recorded at the end and not
     ** at the start! So snapshot #0 needs to point to the *next* instruction.
-    ** The one exception is BC_ITERN, which sets LJ_TRACE_RECORD_1ST.
+    ** ITERN and down-recursive returns instead record the first instruction.
     */
     lj_snap_add(J);
     if (bc_op(J->cur.startins) == BC_FORL)

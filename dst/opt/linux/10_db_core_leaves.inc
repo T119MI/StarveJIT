@@ -2,7 +2,6 @@
 ** Opt 13 + Opt 27 + Opt 35: Direct-to-Native C++ JIT Intrinsics (130 Methods)
 ** ========================================================================= */
 
-static int g_opt_netvar_on = 0;
 static int g_direct_bridge_ready = 0;
 static int g_direct_bridge_count = 0;
 static int g_direct_bridge_r8_on = 1;
@@ -289,9 +288,9 @@ SJ_OPT_API int sj_anim_hide_inline(uint8_t *comp, uint32_t hash,
   size_t n, lo = 0, hi, i;
 
   if (!m_anim) return 0;
-  beg = *(SjHashedStr **)(m_anim + 0x130);
-  end = *(SjHashedStr **)(m_anim + 0x138);
-  cap = *(SjHashedStr **)(m_anim + 0x140);
+  beg = *(SjHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_BEGIN);
+  end = *(SjHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_END);
+  cap = *(SjHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_CAP);
   n = (end > beg) ? (size_t)(end - beg) : 0;
   hi = n;
 
@@ -312,7 +311,7 @@ SJ_OPT_API int sj_anim_hide_inline(uint8_t *comp, uint32_t hash,
   beg[lo].hash = hash;
   beg[lo].pad = 0;
   beg[lo].str = interned_str;
-  *(SjHashedStr **)(m_anim + 0x138) = end + 1;
+  *(SjHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_END) = end + 1;
   *(uint32_t *)(comp + 0xa0) |= 0x80u;
   return 1;
 }
@@ -325,8 +324,8 @@ SJ_OPT_API void sj_anim_show_inline(uint8_t *comp, uint32_t hash)
   size_t n, lo = 0, hi, i;
 
   if (!m_anim) return;
-  beg = *(SjHashedStr **)(m_anim + 0x130);
-  end = *(SjHashedStr **)(m_anim + 0x138);
+  beg = *(SjHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_BEGIN);
+  end = *(SjHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_END);
   n = (end > beg) ? (size_t)(end - beg) : 0;
   hi = n;
 
@@ -346,7 +345,7 @@ SJ_OPT_API void sj_anim_show_inline(uint8_t *comp, uint32_t hash)
     dst[0] = src[0];
     dst[1] = src[1];
   }
-  *(SjHashedStr **)(m_anim + 0x138) = end - 1;
+  *(SjHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_END) = end - 1;
   *(uint32_t *)(comp + 0xa0) |= 0x80u;
 }
 
@@ -417,7 +416,7 @@ static inline int sj_dir_setpos_check_leaf_safe(const uint8_t *tr,
    tail-call 0x128750 -> 0x1440e0 (cPhysicsWaker -> 0x12ac30 -> OnPhysicsWake). */
 static inline int sj_phys_vel_is_leaf_safe(const uint8_t *comp)
 {
-  const uint8_t *waker = *(const uint8_t *const *)(comp + 0x20);
+  const uint8_t *waker = *(const uint8_t *const *)(comp + SJ_PHYS_LIN_OFF_WAKER);
   return sj_phys_vel_is_leaf_safe_decide(waker != NULL,
                                          (waker && waker[0x68] != 0u) ? 1 : 0);
 }
@@ -432,7 +431,11 @@ static int32_t sj_dir_transform_set_pos(void *proxy, double x, double y, double 
   float pos[3];
   if (!(fabsf(fx) <= FLT_MAX && fabsf(fy) <= FLT_MAX && fabsf(fz) <= FLT_MAX))
     return -1;
+#if SJ_DST_CONTRACT_TRANSFORM_VALIDATE_PROXY
+  comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+#else
   comp = *(uint8_t **)((uint8_t *)proxy + 0x08);
+#endif
   if (!comp) return -1;
   phys = *(void **)(comp + 0x28);
   if (!sj_dir_setpos_check_leaf_safe(comp, (const uint8_t *)phys, fx, fy, fz))
@@ -447,7 +450,11 @@ static int32_t sj_dir_transform_set_pos(void *proxy, double x, double y, double 
 
 static int32_t sj_dir_transform_get_rot(void *proxy, double *out)
 {
+#if SJ_DST_CONTRACT_TRANSFORM_VALIDATE_PROXY
+  uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+#else
   uint8_t *comp = *(uint8_t **)((uint8_t *)proxy + 0x08);
+#endif
   float rad, deg2rad;
   if (!comp) return -1;
   rad = *(const float *)(comp + 0x88);
@@ -459,7 +466,11 @@ static int32_t sj_dir_transform_get_rot(void *proxy, double *out)
 static int32_t sj_dir_transform_set_rot(void *proxy, double deg)
 {
   typedef void (*tr_setrot_fn)(void *comp, int a, int b, float deg_f);
+#if SJ_DST_CONTRACT_TRANSFORM_VALIDATE_PROXY
+  uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+#else
   uint8_t *comp = *(uint8_t **)((uint8_t *)proxy + 0x08);
+#endif
   if (!comp) return -1;
   if (!sj_dir_setrot_check_leaf_safe_impl(comp))
     return -1; /* v1.1.7: platform children or enabled cPhysicsWaker -> deopt */
@@ -767,7 +778,7 @@ static int32_t sj_dir_phys_collides_with(void *proxy, int32_t mask)
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   uint16_t cur;
   if (!comp) return -1;
-  cur = *(const uint16_t *)(comp + 0xac);
+  cur = *(const uint16_t *)(comp + SJ_PHYS_LIN_OFF_CMASK);
   ((phys_setcmask_fn)(g_opt_pie + DST_OFF_DB_PHYSICS_SETCMASK_FN))(
       comp, (int16_t)(uint16_t)(cur | (uint16_t)mask));
   return 0;
@@ -779,7 +790,7 @@ static int32_t sj_dir_phys_clear_collides_with(void *proxy, int32_t mask)
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   uint16_t cur;
   if (!comp) return -1;
-  cur = *(const uint16_t *)(comp + 0xac);
+  cur = *(const uint16_t *)(comp + SJ_PHYS_LIN_OFF_CMASK);
   ((phys_setcmask_fn)(g_opt_pie + DST_OFF_DB_PHYSICS_SETCMASK_FN))(
       comp, (int16_t)(uint16_t)(cur & (uint16_t)(~mask)));
   return 0;
@@ -834,7 +845,7 @@ static int32_t sj_dir_phys_teleport(void *proxy, double x, double y, double z)
   if (!comp) return -1;
   if (!(fabsf(fx) <= FLT_MAX && fabsf(fy) <= FLT_MAX && fabsf(fz) <= FLT_MAX))
     return -1;
-  if (!sj_dir_setpos_check_leaf_safe(*(const uint8_t *const *)(comp + 0x28),
+  if (!sj_dir_setpos_check_leaf_safe(*(const uint8_t *const *)(comp + SJ_PHYS_LIN_OFF_TRANSFORM),
                                      comp, fx, fy, fz))
     return -1;
   pos[0] = fx; pos[1] = fy; pos[2] = fz;
@@ -904,55 +915,10 @@ static inline void sj_nv_push_dirty_vec(void **owner_slot)
 
 static void sj_nv_mark_dirty_and_queue(uint8_t *nv)
 {
-  uint8_t *owner = *(uint8_t **)(nv + 0x30);
-  /* Opt 47A: Eventless NetVars (event_name.len == 0) only need replication bits
-     (0x02 | 0x08) and owner[0x1a9] |= 0x02; skip bit 0x01, dirty_nv_vec push,
-     lazy SjEntNetCache allocation, and ev_dirty_list completely! */
-  if (g_opt_netvar_on && g_opt_netvar_evfast && !sj_nv_has_event_name(nv)) {
-    nv[0x08] = 0x0au;
-    if (!owner) return;
-    owner[0x1a9] |= 0x02u;
-    {
-      SjEntNetCache *c = sj_ent_cache_get(owner, 0);
-      if (c) sj_ent_cache_on_set(c, nv);
-    }
-    return;
-  }
-  nv[0x08] = 0x0bu;
   if (g_opt_netvar_on) {
-    if (!owner) return;
-    owner[0x1a9] |= 0x02u;
-    {
-      SjEntNetCache *c = sj_ent_cache_get(owner, 0);
-      if (g_opt_nv_spawn_r27 &&
-          sj_nv_preflush_should_skip_cache_r27(owner[0x1aa], c != NULL)) {
-        int already_q = 0;
-        int tracked = g_opt_emwu_preflush_r31
-            ? sj_preflush_buf_record_r31(&g_preflush_ev_buf, owner, nv, &already_q)
-            : 0;
-        if (!tracked || !already_q) {
-          void ***q_beg = (void ***)(g_opt_pie + DST_OFF_DIRTY_NV_VEC_BEGIN);
-          void ***q_end = (void ***)(g_opt_pie + DST_OFF_DIRTY_NV_VEC_END);
-          if (*q_end == *q_beg || *(*q_end - 1) != (void *)owner)
-            sj_nv_push_dirty_vec((void **)(nv + 0x30));
-        }
-        return;
-      }
-      if (!c) {
-        c = sj_ent_cache_get(owner, 1);
-        if (c) sj_preflush_buf_drain_to_cache_r31(c, owner);
-      }
-      if (c) {
-        if (!c->in_wall_queue) {
-          sj_nv_push_dirty_vec((void **)(nv + 0x30));
-          c->in_wall_queue = 1;
-        }
-        sj_ent_cache_on_set(c, nv);
-      } else {
-        sj_nv_push_dirty_vec((void **)(nv + 0x30));
-      }
-    }
+    sj_nv_mark_dirty_r20(nv);
   } else {
+    nv[0x08] = 0x0bu;
     sj_nv_push_dirty_vec((void **)(nv + 0x30));
   }
 }
@@ -1282,7 +1248,11 @@ static int32_t sj_dir_nv_hash_set_local(void *nv, uint32_t hash)
 static int32_t sj_dir_transform_set_scale(void *proxy, double sx, double sy, double sz)
 {
   typedef void (*tr_setscale_fn)(void *comp, const float *sc);
+#if SJ_DST_CONTRACT_TRANSFORM_VALIDATE_PROXY
+  uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+#else
   uint8_t *comp = *(uint8_t **)((uint8_t *)proxy + 0x08);
+#endif
   const uint8_t *ent;
   float sc[3];
   if (!comp) return -1;
@@ -1318,7 +1288,7 @@ static int32_t sj_dir_phys_get_radius(void *proxy, double *out)
 {
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const float *)(comp + 0x30));
+  out[0] = (double)(*(const float *)(comp + SJ_PHYS_LIN_OFF_RADIUS));
   return 1;
 }
 
@@ -1793,14 +1763,14 @@ static int32_t sj_dir_phys_is_active(void *proxy)
   uint8_t *comp;
   SJ_RESOLVE_COMP_PROXY(proxy, comp);
   if (!comp) return -1;
-  return (comp[0xa4] != 0) ? 1 : 0;
+  return (comp[SJ_PHYS_LIN_OFF_ACTIVE] != 0) ? 1 : 0;
 }
 
 static int32_t sj_dir_phys_get_mass(void *proxy, double *out)
 {
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const float *)(comp + 0x34));
+  out[0] = (double)(*(const float *)(comp + SJ_PHYS_LIN_OFF_MASS));
   return 1;
 }
 
@@ -1808,7 +1778,7 @@ static int32_t sj_dir_phys_get_height(void *proxy, double *out)
 {
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const float *)(comp + 0x38));
+  out[0] = (double)(*(const float *)(comp + SJ_PHYS_LIN_OFF_HEIGHT));
   return 1;
 }
 
@@ -1816,7 +1786,7 @@ static int32_t sj_dir_phys_get_coll_mask(void *proxy, double *out)
 {
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const int16_t *)(comp + 0xac));
+  out[0] = (double)(*(const int16_t *)(comp + SJ_PHYS_LIN_OFF_CMASK));
   return 1;
 }
 
@@ -1824,7 +1794,7 @@ static int32_t sj_dir_phys_get_coll_group(void *proxy, double *out)
 {
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const int16_t *)(comp + 0xb0));
+  out[0] = (double)(*(const int16_t *)(comp + SJ_PHYS_LIN_OFF_CGROUP));
   return 1;
 }
 
@@ -1846,9 +1816,9 @@ static int32_t sj_dir_phys_get_motor_vel(void *proxy, double *out)
 {
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const float *)(comp + 0x54));
-  out[1] = (double)(*(const float *)(comp + 0x58));
-  out[2] = (double)(*(const float *)(comp + 0x5c));
+  out[0] = (double)(*(const float *)(comp + SJ_PHYS_LIN_OFF_MOTOR_X));
+  out[1] = (double)(*(const float *)(comp + SJ_PHYS_LIN_OFF_MOTOR_Y));
+  out[2] = (double)(*(const float *)(comp + SJ_PHYS_LIN_OFF_MOTOR_Z));
   return 0;
 }
 
@@ -1914,8 +1884,8 @@ static int32_t sj_dir_anim_hide(void *proxy, const char *s)
     {
       uint8_t *m_anim = *(uint8_t **)(comp + 0xf0);
       if (m_anim) {
-        SjHashedStr *beg = *(SjHashedStr **)(m_anim + 0x130);
-        SjHashedStr *end = *(SjHashedStr **)(m_anim + 0x138);
+        SjHashedStr *beg = *(SjHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_BEGIN);
+        SjHashedStr *end = *(SjHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_END);
         size_t n = (end > beg) ? (size_t)(end - beg) : 0;
         size_t lo = 0, hi = n;
         while (lo < hi) {
@@ -1932,13 +1902,13 @@ static int32_t sj_dir_anim_hide(void *proxy, const char *s)
        is empty so multi-Hide prefabs (e.g. pigman.lua:768-770) do 1 alloc instead of 3! */
     if (g_opt_ent_spawn_r23) {
       uint8_t *m_anim = *(uint8_t **)(comp + 0xf0);
-      if (m_anim && *(void **)(m_anim + 0x130) == NULL) {
+      if (m_anim && *(void **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_BEGIN) == NULL) {
         typedef void *(*op_new_fn)(size_t sz);
         uint8_t *mem = (uint8_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(8u * sizeof(SjHashedStr));
         if (mem) {
-          *(void **)(m_anim + 0x130) = mem;
-          *(void **)(m_anim + 0x138) = mem;
-          *(void **)(m_anim + 0x140) = mem + 8u * sizeof(SjHashedStr);
+          *(void **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_BEGIN) = mem;
+          *(void **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_END) = mem;
+          *(void **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_CAP) = mem + 8u * sizeof(SjHashedStr);
         }
       }
     }

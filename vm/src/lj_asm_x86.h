@@ -2190,33 +2190,14 @@ static void asm_ahustore(ASMState *as, IRIns *ir)
     TValue k;
     lj_ir_kvalue(as->J->L, &k, IR(ir->op2));
     if (tvisnil(&k)) {
-#if defined(STARVEJIT) && LJ_GC64
-      if (ir->o == IR_HSTORE && IR(ir->op1)->o == IR_HREF) {
-        intptr_t ofs = dispofs(as, niltvg(J2G(as->J)));
-        Reg href = ra_alloc1(as, ir->op1, RSET_GPR);
-        Reg tmp = ra_scratch(as, rset_exclude(RSET_GPR, href));
-        MCLabel l_skip;
-        as->flagmcp = NULL;
-        checkmclim(as);
-        l_skip = emit_label(as);
-        as->mrm.base = (uint8_t)href;
-        as->mrm.ofs = 0;
-        as->mrm.idx = RID_NONE;
-        emit_i32(as, -1);
-        emit_mrm(as, XO_MOVmi, REX_64, RID_MRM);
-        emit_sjcc(as, CC_E, l_skip);
-        emit_rr(as, XO_CMP, href|REX_64, tmp);
-        if (checki32(ofs))
-          emit_rmro(as, XO_LEA, tmp|REX_64, RID_DISPATCH, (int32_t)ofs);
-        else
-          emit_loada(as, tmp, niltvg(J2G(as->J)));
-      } else
+#if defined(SJ_USE_SLAB) && LJ_TARGET_X64
+      /* A guarded NEWREF already proved that this value is nil. */
+      if (IR(ir->op1) == ir-1 && ir[-1].o == IR_NEWREF && irt_isguard(ir[-1].t))
+        return;
 #endif
-      {
-        asm_fuseahuref(as, ir->op1, RSET_GPR);
-        emit_i32(as, -1);
-        emit_mrm(as, XO_MOVmi, REX_64, RID_MRM);
-      }
+      asm_fuseahuref(as, ir->op1, RSET_GPR);
+      emit_i32(as, -1);
+      emit_mrm(as, XO_MOVmi, REX_64, RID_MRM);
     } else {
       Reg tmp = ra_scratch(as, RSET_GPR);
       asm_fuseahuref(as, ir->op1, rset_exclude(RSET_GPR, tmp));
@@ -3712,6 +3693,8 @@ static void asm_tnew_stub(ASMState *as, IRIns *ir)
   lj_assertA(rset_test(as->freeset, RID_RET) && rset_test(as->freeset, RID_ECX),
              "stub TNEW scratch regs not free");
   checkmclim(as);
+  if (ir->op2 == SJ_TNEW_SINGLE)
+    emit_movmroi(as, RID_RET, offsetof(GCtab, sj_freetop_ofs), 0);
   asm_guardcc(as, CC_E);
   emit_rr(as, XO_TEST, RID_RET|REX_64, RID_RET);
   if (ir->op1 == 0 && ir->op2 == 0) {
@@ -3725,8 +3708,8 @@ static void asm_tnew_stub(ASMState *as, IRIns *ir)
     lj_assertA(asize <= LJ_MAX_COLOSIZE, "bad stub TNEW asize");
     emit_call(as, lj_vm_tnew_arr_fast);
     emit_loadi(as, RID_ECX, (int32_t)packed);
-  } else if (ir->op1 == 0 && ir->op2 <= SJ_TAB_COLO_HASH_MAX) {
-    uint32_t hbits = ir->op2;
+  } else if (ir->op1 == 0 && sj_tnew_hbits(ir->op2) <= SJ_TAB_COLO_HASH_MAX) {
+    uint32_t hbits = sj_tnew_hbits(ir->op2);
     uint32_t nsz = (1u << hbits) * (uint32_t)sizeof(Node);
     uint32_t totalsz = (uint32_t)sizeof(GCtab) + nsz;
     uint32_t total_cls = sj_slab_sz2cls[(totalsz + 7u) >> 3];
@@ -3737,7 +3720,7 @@ static void asm_tnew_stub(ASMState *as, IRIns *ir)
     emit_call(as, lj_vm_tnew_hcolo_fast);
     emit_loadi(as, RID_ECX, (int32_t)packed);
   } else if (ir->op1 == 0) {
-    uint32_t hbits = ir->op2;
+    uint32_t hbits = sj_tnew_hbits(ir->op2);
     uint32_t nsz = (1u << hbits) * (uint32_t)sizeof(Node);
     uint32_t node_cls = sj_slab_sz2cls[(nsz + 7u) >> 3];
     uint32_t packed = hbits | (node_cls << 8) | (nsz << 16);
@@ -3749,7 +3732,7 @@ static void asm_tnew_stub(ASMState *as, IRIns *ir)
     emit_loadi(as, RID_ECX, (int32_t)packed);
   } else {
     uint32_t asize = ir->op1;
-    uint32_t hbits = ir->op2;
+    uint32_t hbits = sj_tnew_hbits(ir->op2);
     uint32_t tsz = (uint32_t)sizeof(GCtab) + asize * (uint32_t)sizeof(TValue);
     uint32_t tab_cls = sj_slab_sz2cls[(tsz + 7u) >> 3];
     uint32_t tab_slot_sz = sj_slab_cls2sz[tab_cls];
@@ -3913,6 +3896,58 @@ static void asm_fnew_imm_stub(ASMState *as, IRIns *ir, GCproto *pt, IRRef fnref)
   }
 }
 
+/* Replace the dead key in a two-node hash with exactly one live
+** string key. No nodes move. Link the dead node from the live one so
+** next(t,k) can resume from either main position without hashing k.
+** All guards precede both writes. The value is nil, so no GC edge. */
+static void asm_newref_tomb(ASMState *as, IRIns *ir)
+{
+  RegSet allow = RSET_GPR;
+  Reg tab, key, live, dead, tmp;
+  MCLabel check;
+  asm_snap_prep(as);
+  as->invmcp = as->flagmcp = NULL;
+  dead = ra_used(ir) ? ra_dest(as, ir, allow) : ra_scratch(as, allow);
+  tab = ra_alloc1(as, ir->op1, rset_clear(allow, dead));
+  key = ra_alloc1(as, ir->op2, rset_clear(allow, tab));
+  live = ra_scratch(as, rset_clear(allow, key));
+  tmp = ra_scratch(as, rset_clear(allow, live));
+  checkmclim(as);
+  emit_rmro(as, XO_MOVto, tmp|REX_64, dead, offsetof(Node, key));
+  emit_rr(as, XO_OR, tmp|REX_64, key);
+  emit_loadu64(as, tmp, (uint64_t)LJ_TTAB << 47);
+  emit_rmro(as, XO_MOVto, dead|REX_64, live, offsetof(Node, next));
+  asm_guardcc(as, CC_NE);
+  emit_gri(as, XG_ARITHi(XOg_CMP), tmp, LJ_TSTR);
+  emit_shifti(as, XOg_SAR|REX_64, tmp, 47);
+  emit_rmro(as, XO_MOV, tmp|REX_64, live, offsetof(Node, key));
+  asm_guardcc(as, CC_E);
+  emit_i8(as, -1);
+  emit_rmro(as, XO_ARITHi8, XOg_CMP|REX_64, live, offsetof(Node, val));
+  asm_guardcc(as, CC_NE);
+  emit_i8(as, 0);
+  emit_rmro(as, XO_ARITHi8, XOg_CMP|REX_64, dead, offsetof(Node, next));
+  check = emit_label(as);
+  asm_guardcc(as, CC_NE);
+  emit_i8(as, -1);
+  emit_rmro(as, XO_ARITHi8, XOg_CMP|REX_64, dead, offsetof(Node, val));
+  checkmclim(as);
+  emit_gri(as, XG_ARITHi(XOg_ADD), dead|REX_64, sizeof(Node));
+  emit_rr(as, XO_MOV, live|REX_64, dead);
+  emit_sjcc(as, CC_E, check);
+  emit_i8(as, -1);
+  emit_rmro(as, XO_ARITHi8, XOg_CMP|REX_64, dead, offsetof(Node, val));
+  emit_rmro(as, XO_LEA, live|REX_64, dead, sizeof(Node));
+  emit_rmro(as, XO_MOV, dead|REX_64, tab, offsetof(GCtab, node));
+  asm_guardcc(as, CC_NE);
+  emit_i8(as, 0);
+  emit_rmro(as, XO_ARITHi8, XOg_CMP|REX_64, tab, offsetof(GCtab, metatable));
+  asm_guardcc(as, CC_NE);
+  LJ_STATIC_ASSERT(offsetof(GCtab, hmask) == offsetof(GCtab, asize)+4);
+  emit_rmro(as, XO_CMP, tmp|REX_64, tab, offsetof(GCtab, asize));
+  emit_loadu64(as, tmp, (uint64_t)1 << 32);
+}
+
 /* Shared register-preserving DynASM stub call for IR_NEWREF with const or
 ** dynamic string key (lj_vm_newref_str_fast) or GCtab/GCudata/GCfunc key
 ** (lj_vm_newref_gc_fast). Clobbers ONLY RID_RET, RID_ECX, RID_EDX; preserves ALL XMMs.
@@ -3961,14 +3996,53 @@ static void asm_newref_fast_stub(ASMState *as, IRIns *ir, ASMFunction stub_fn)
   }
 }
 
+/* Inline the short right subtrees of the 5.1 boundary search. See
+** lj_tab_len_hint. For k with lowbit(k) <= 32, return k if all the
+** corresponding probes are nil. A hit, a larger subtree or an irregular
+** array falls through to the exact search, with rcx still holding t. */
+static void asm_alen_hint(ASMState *as)
+{
+  MCLabel done = emit_label(as), full;
+  int step;
+  emit_call(as, lj_vm_tab_len_fast);
+  full = emit_label(as);
+  for (step = 16; step; step >>= 1) {
+    emit_sjcc(as, CC_NE, done);
+    emit_i8(as, step*2);
+    emit_rr(as, XO_GROUP3b, XOg_TEST, RID_EAX);
+    emit_sjcc(as, CC_NE, full);
+    emit_i8(as, -1);
+    emit_rmro(as, XO_ARITHi8, XOg_CMP|REX_64, RID_R8D, step*sizeof(TValue));
+  }
+  checkmclim(as);
+  as->mrm.base = RID_R8D;
+  as->mrm.idx = RID_EDX;
+  as->mrm.scale = XM_SCALE8;
+  as->mrm.ofs = 0;
+  emit_mrm(as, XO_LEA, RID_R8D|REX_64, RID_MRM);
+  emit_rmro(as, XO_MOV, RID_R8D|REX_64, RID_ECX, offsetof(GCtab, array));
+  emit_sjcc(as, CC_NE, done);
+  emit_i8(as, 1);
+  emit_rr(as, XO_GROUP3b, XOg_TEST, RID_EAX);
+  emit_rr(as, XO_MOV, RID_EAX, RID_EDX);
+  emit_sjcc(as, CC_NE, full);
+  emit_rr(as, XO_TEST, RID_EAX, RID_R8D);
+  emit_rmro(as, XO_LEA, RID_R8D, RID_EAX, -1);
+  emit_sjcc(as, CC_AE, full);
+  emit_rr(as, XO_CMP, RID_EDX, RID_EAX);
+  emit_gri(as, XG_ARITHi(XOg_SUB), RID_EAX, 1);
+  emit_rmro(as, XO_MOV, RID_EAX, RID_ECX, offsetof(GCtab, asize));
+}
+
 /* Shared register-preserving DynASM stub call for IR_ALEN (#t / table.insert / remove).
-** Clobbers ONLY RID_RET, RID_ECX, RID_EDX; preserves ALL XMMs & other GPRs.
+** The hinted variant also uses r8 as scratch.
 */
 static void asm_alen_stub(ASMState *as, IRIns *ir)
 {
   IRIns *irtab = IR(ir->op1);
   int has_hint = (ir->op2 != REF_NIL);
   RegSet drop = RID2RSET(RID_RET) | RID2RSET(RID_ECX) | RID2RSET(RID_EDX);
+  if (has_hint) rset_set(drop, RID_R8D);
   as->invmcp = as->flagmcp = NULL;
   if (ra_hasreg(ir->r))
     rset_clear(drop, ir->r);
@@ -3978,14 +4052,15 @@ static void asm_alen_stub(ASMState *as, IRIns *ir)
   ra_modified(as, RID_RET);
   ra_modified(as, RID_ECX);
   ra_modified(as, RID_EDX);
+  if (has_hint) ra_modified(as, RID_R8D);
   lj_assertA(rset_test(as->freeset, RID_RET) &&
              rset_test(as->freeset, RID_ECX) &&
              rset_test(as->freeset, RID_EDX),
              "stub ALEN scratch regs not free");
   checkmclim(as);
-  emit_call(as, has_hint ? lj_vm_tab_len_hint_fast : lj_vm_tab_len_fast);
   if (has_hint) {
     IRIns *irhint = IR(ir->op2);
+    asm_alen_hint(as);
     if (irref_isk(ir->op2)) {
       emit_loadi(as, RID_EDX, irhint->i);
     } else if (ra_hasreg(irhint->r)) {
@@ -3994,6 +4069,8 @@ static void asm_alen_stub(ASMState *as, IRIns *ir)
     } else {
       ra_allocref(as, ir->op2, RID2RSET(RID_EDX));
     }
+  } else {
+    emit_call(as, lj_vm_tab_len_fast);
   }
   if (irref_isk(ir->op1)) {
     emit_loada(as, RID_ECX, ir_kgc(irtab));

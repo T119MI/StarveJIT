@@ -84,6 +84,14 @@ typedef unsigned int uintptr_t;
 #define LJ_NUM_CBPAGE	1		/* Number of FFI callback pages. */
 
 /* Minimum table/buffer sizes. */
+/* The 5-bit TNEW hash operand reserves 0 for no hash. Use a code
+** above LJ_MAX_HBITS for a Lua 5.1 one-entry hash in BC and IR. */
+#ifdef STARVEJIT
+#define SJ_TNEW_SINGLE 31u
+#define sj_tnew_hbits(h) ((h) == SJ_TNEW_SINGLE ? 1u : (h))
+#else
+#define sj_tnew_hbits(h) (h)
+#endif
 #define LJ_MIN_GLOBAL	6		/* Min. global table size (hbits). */
 #define LJ_MIN_REGISTRY	2		/* Min. registry size (hbits). */
 #define LJ_MIN_STRTAB	256		/* Min. string table size (pow2). */

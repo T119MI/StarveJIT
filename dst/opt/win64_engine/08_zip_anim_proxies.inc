@@ -531,15 +531,26 @@ SJ_SRV_API void sj_srv_anim_cache_store_anim(
   s->bank_idx = bank_idx; s->anim_idx = anim_idx;
 }
 
+#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
+typedef void *(*srv_find_build_fn)(void *mgr, const SjMsvcHashedString *hs, uint8_t log_on_miss);
+typedef void *(*srv_find_anim_fn)(void *mgr, const SjMsvcHashedString *bank,
+                                  const SjMsvcHashedString *anim, int32_t facing,
+                                  uint8_t log_on_miss);
+#else
 typedef void *(*srv_find_build_fn)(void *mgr, const SjMsvcHashedString *hs);
 typedef void *(*srv_find_anim_fn)(void *mgr, const SjMsvcHashedString *bank,
                                   const SjMsvcHashedString *anim, int32_t facing);
+#endif
 typedef void *(*srv_get_facing_fn)(const void *bank_anim, int32_t facing);
 
 static srv_find_build_fn g_srv_orig_find_build = NULL;
 static srv_find_anim_fn  g_srv_orig_find_anim  = NULL;
 
+#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
+static void *sj_srv_find_build_fast(void *mgr, const SjMsvcHashedString *hs, uint8_t log_on_miss)
+#else
 static void *sj_srv_find_build_fast(void *mgr, const SjMsvcHashedString *hs)
+#endif
 {
   const uint8_t *m = (const uint8_t *)mgr;
   const SjMsvcBuildEntry *beg = *(const SjMsvcBuildEntry *const *)(m + 0xe0);
@@ -562,11 +573,21 @@ static void *sj_srv_find_build_fast(void *mgr, const SjMsvcHashedString *hs)
       return beg[lo].build_ptr;
     }
   }
+#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
+  return g_srv_orig_find_build(mgr, hs, log_on_miss);
+#else
   return g_srv_orig_find_build(mgr, hs);
+#endif
 }
 
+#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
+static void *sj_srv_find_anim_fast(void *mgr, const SjMsvcHashedString *bank,
+                                   const SjMsvcHashedString *anim, int32_t facing,
+                                   uint8_t log_on_miss)
+#else
 static void *sj_srv_find_anim_fast(void *mgr, const SjMsvcHashedString *bank,
                                    const SjMsvcHashedString *anim, int32_t facing)
+#endif
 {
   const uint8_t *m = (const uint8_t *)mgr;
   const SjMsvcBankEntry *beg = *(const SjMsvcBankEntry *const *)(m + 0xc0);
@@ -605,15 +626,26 @@ static void *sj_srv_find_anim_fast(void *mgr, const SjMsvcHashedString *bank,
       }
     }
   }
+#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
+  return g_srv_orig_find_anim(mgr, bank, anim, facing, log_on_miss);
+#else
   return g_srv_orig_find_anim(mgr, bank, anim, facing);
+#endif
 }
 
 static int sj_srv_install_opt12_anim_cache(int *out_build, int *out_anim)
 {
+#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
+  static const uint8_t sig_fb[16] = {
+    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74,
+    0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x30, 0x4c
+  };
+#else
   static const uint8_t sig_fb[16] = {
     0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
     0xec, 0x30, 0x4c, 0x8b, 0x89, 0xe8, 0x00, 0x00
   };
+#endif
   static const uint8_t sig_fa[16] = {
     0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c,
     0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57

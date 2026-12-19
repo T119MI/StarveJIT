@@ -404,7 +404,7 @@ static int rev_dump_proto(lua_State *L, GCproto *pt, DumpBuf *D, int strip)
     ** in between. We therefore emit all register-alignment MOVEs *before* the
     ** head of each MULTRES chain!
     */
-    uint8_t *skip_uclo = (uint8_t *)calloc(nbc + 1, 1);
+    uint8_t *skip_ins = (uint8_t *)calloc(nbc + 1, 1);
     uint8_t *mr_chain_head = (uint8_t *)calloc(nbc + 1, 1);
     uint8_t *mr_is_consumer = (uint8_t *)calloc(nbc + 1, 1);
     int32_t *mr_chain_next = (int32_t *)malloc((nbc + 1) * sizeof(int32_t));
@@ -412,8 +412,8 @@ static int rev_dump_proto(lua_State *L, GCproto *pt, DumpBuf *D, int strip)
     uint8_t reg_int_valid[256];
     uint8_t reg_captured[256];
     lua_Number reg_int[256];
-    if (!skip_uclo || !mr_chain_head || !mr_is_consumer || !mr_chain_next || !is_jtarget) {
-      free(skip_uclo); free(mr_chain_head); free(mr_is_consumer);
+    if (!skip_ins || !mr_chain_head || !mr_is_consumer || !mr_chain_next || !is_jtarget) {
+      free(skip_ins); free(mr_chain_head); free(mr_is_consumer);
       free(mr_chain_next); free(is_jtarget);
       free(insbuf); free(rev_shift); rev_free(&C);
       return 1;
@@ -465,12 +465,12 @@ static int rev_dump_proto(lua_State *L, GCproto *pt, DumpBuf *D, int strip)
           BCOp top = bc_op(insbuf[tgt]);
           insbuf[pc] = insbuf[tgt];
           if (is_jtarget[tgt] == 1 && tgt > 1 && bc_isret_or_tail(bc_op(insbuf[tgt - 1]))) {
-            skip_uclo[tgt] = 1;
+            skip_ins[tgt] = 1;
             if ((top == BC_CALLT || top == BC_CALLMT) && tgt + 1 < nbc &&
                 bc_op(insbuf[tgt + 1]) == BC_RETM &&
                 bc_a(insbuf[tgt + 1]) == bc_a(insbuf[tgt]) &&
                 bc_d(insbuf[tgt + 1]) == 0 && is_jtarget[tgt + 1] == 0) {
-              skip_uclo[tgt + 1] = 1;
+              skip_ins[tgt + 1] = 1;
             }
           }
         }
@@ -478,13 +478,14 @@ static int rev_dump_proto(lua_State *L, GCproto *pt, DumpBuf *D, int strip)
     }
 
     for (pc = 1; pc + 1 < nbc; pc++) {
+      if (bc_op(insbuf[pc]) == BC_FR2) skip_ins[pc] = 1;
       if (bc_op(insbuf[pc]) == BC_UCLO && bc_a(insbuf[pc]) == 0 && bc_j(insbuf[pc]) == 0 &&
           bc_isret_or_tail(bc_op(insbuf[pc + 1]))) {
-        skip_uclo[pc] = 1;
+        skip_ins[pc] = 1;
       }
     }
 
-    /* Forward pass: link MULTRES producer -> consumer (skipping skip_uclo)
+    /* Forward pass: link MULTRES producer -> consumer (skipping skip_ins)
     ** and compute upward shift rev_shift[pc] for each consumer.
     */
     for (pc = 1; pc < nbc; pc++) {
@@ -494,13 +495,13 @@ static int rev_dump_proto(lua_State *L, GCproto *pt, DumpBuf *D, int strip)
                         (op == BC_VARG && bc_b(insbuf[pc]) == 0));
       if (is_mr_prod) {
         MSize next = pc + 1;
-        while (next < nbc && skip_uclo[next]) next++;
+        while (next < nbc && skip_ins[next]) next++;
         if (next < nbc) {
           BCOp nop = bc_op(insbuf[next]);
           if (nop == BC_CALLM || nop == BC_CALLMT) {
             mr_chain_next[pc] = (int32_t)next;
             mr_is_consumer[next] = 1;
-            rev_shift[next] = (uint8_t)(rev_shift[pc] + LJ_FR2);
+            rev_shift[next] = (uint8_t)(rev_shift[pc] + (bc_op(insbuf[next-1]) == BC_FR2 ? 0 : LJ_FR2));
           } else if (nop == BC_RETM || nop == BC_TSETM) {
             mr_chain_next[pc] = (int32_t)next;
             mr_is_consumer[next] = 1;
@@ -537,12 +538,23 @@ static int rev_dump_proto(lua_State *L, GCproto *pt, DumpBuf *D, int strip)
       }
     }
 
-    /* Scratch registers above pt->framesize + max upward shift (allocated lazily). */
+    /* A regular chain reuses the FR2 gaps already in framesize. Reserve
+    ** extra space only for actual locations shifted beyond the frame. */
     {
-      uint32_t max_up = 0;
-      for (pc = 1; pc < nbc; pc++)
-        if (rev_shift[pc] > max_up) max_up = rev_shift[pc];
-      C.tmp0 = pt->framesize + max_up;
+      C.tmp0 = pt->framesize;
+      for (pc = 1; pc < nbc; pc++) {
+        if (rev_shift[pc]) {
+          BCIns ins = insbuf[pc];
+          uint32_t top = bc_a(ins) + rev_shift[pc] + 1u;
+          switch (bc_op(ins)) {
+          case BC_CALL: top += bc_c(ins) - 1u; break;
+          case BC_CALLM: case BC_CALLMT: top += bc_c(ins); break;
+          case BC_RETM: top += bc_d(ins); break;
+          default: break;
+          }
+          if (top > C.tmp0) C.tmp0 = top;
+        }
+      }
       C.tmp1 = C.tmp0 + 1;
       C.tmp2 = C.tmp0 + 2;
       C.tmp3 = C.tmp0 + 3;
@@ -564,7 +576,7 @@ static int rev_dump_proto(lua_State *L, GCproto *pt, DumpBuf *D, int strip)
 
       if (is_jtarget[pc]) memset(reg_int_valid, 0, sizeof(reg_int_valid));
 
-      if (skip_uclo[pc]) continue;
+      if (skip_ins[pc]) continue;
 
       /* Before the head of a MULTRES chain, pre-align the head (highest regs)
       ** and all outer consumers (innermost outward) so every MULTRES producer
@@ -596,11 +608,12 @@ static int rev_dump_proto(lua_State *L, GCproto *pt, DumpBuf *D, int strip)
               uint32_t sh = rev_shift[nxt];
               if (nop == BC_CALLM || nop == BC_CALLMT) {
                 uint32_t dst = na + sh;
+                uint32_t gap = bc_op(insbuf[nxt-1]) == BC_FR2 ? 0 : LJ_FR2;
                 uint32_t nfixed = (nop == BC_CALLM) ? bc_c(nins) : bc_d(nins);
                 uint32_t k;
                 for (k = nfixed; k >= 1; k--) {
-                  if (dst + k != na + LJ_FR2 + k)
-                    rev_emit(&C, L51_PACK_ABC(L51_OP_MOVE, dst + k, na + LJ_FR2 + k, 0), line);
+                  if (dst + k != na + gap + k)
+                    rev_emit(&C, L51_PACK_ABC(L51_OP_MOVE, dst + k, na + gap + k, 0), line);
                 }
                 if (sh > 0)
                   rev_emit(&C, L51_PACK_ABC(L51_OP_MOVE, dst, na, 0), line);
@@ -725,7 +738,7 @@ static int rev_dump_proto(lua_State *L, GCproto *pt, DumpBuf *D, int strip)
         uint32_t asize = d & 0x7ffu;
         uint32_t hbits = d >> 11;
         uint32_t na = asize ? (asize - 1u) : 0u;
-        uint32_t nh = hbits ? (1u << hbits) : 0u;
+        uint32_t nh = hbits == SJ_TNEW_SINGLE ? 1u : (hbits ? (1u << hbits) : 0u);
         rev_emit(&C, L51_PACK_ABC(L51_OP_NEWTABLE, a, l51_int2fb(na), l51_int2fb(nh)), line);
         break;
       }
@@ -1239,7 +1252,7 @@ static int rev_dump_proto(lua_State *L, GCproto *pt, DumpBuf *D, int strip)
       }
     }
 
-    free(skip_uclo);
+    free(skip_ins);
     free(mr_chain_head);
     free(mr_is_consumer);
     free(mr_chain_next);

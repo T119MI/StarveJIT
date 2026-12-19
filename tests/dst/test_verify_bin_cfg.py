@@ -1,4 +1,4 @@
-"""Unit & Build 765779 integration tests for tools/verify_bin_cfg.py (Check C sleep-predicate devirtualization)."""
+"""Unit and supported-build integration tests for tools/verify_bin_cfg.py (Check C sleep-predicate devirtualization)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import verify_bin_cfg as vbc  # noqa: E402
+from bin_cfg.runner import profile_overrides  # noqa: E402
 
 
 class _StubBinaryImage:
@@ -29,6 +30,22 @@ class _StubBinaryImage:
 
 
 class VerifyBinCfgUnitTests(unittest.TestCase):
+    def test_strict_rejects_missing_component_coverage(self) -> None:
+        # 768513 with the 765779 Linux component anchors still found sleep
+        # dispatchers but lost the virtual path through AttachComponent.
+        result = {
+            "counts": {
+                "linux_srv_comp_vtables": 0,
+                "linux_srv_sleep_vtables": 3,
+                "linux_srv_sleep_dispatchers": 6,
+            },
+            "check_c": {"linux_srv": [{"status": "SAFE_LEAF"}]},
+        }
+        self.assertIn(
+            "Check C [linux_srv]: no comp_vtables discovered",
+            vbc.evaluate_strict_failures(result),
+        )
+
     def test_extract_branch_guard_info_slot0_and_gcc_epilogue(self) -> None:
         # Synthetic TrySleepEntity-like function with slot-0 vcall (`call QWORD PTR [rax]`)
         # guarded by a forward skip on [rdx+0x1c9] and an unrelated RIP-relative indirect call.
@@ -96,10 +113,64 @@ class VerifyBinCfgUnitTests(unittest.TestCase):
         self.assertTrue(setpos_calls[0].has_float_dist_guard)
         self.assertIn(0x50, setpos_calls[0].guard_offsets)
 
+    def test_profile_override_expands_non_active_build_slices(self) -> None:
+        sys.path.insert(0, str(ROOT))
+        overrides = profile_overrides("765779")
+        rvas_765779 = vbc.read_repo_file(
+            ROOT, "dst/opt/sj_dst_win64_rvas.h", "WORKTREE", overrides=overrides
+        )
+        self.assertIn('#define SJ_DST_TARGET_BUILD_STR "765779"', rvas_765779)
+        self.assertEqual(rvas_765779.count("#define SJ_DST_TARGET_BUILD_STR "), 1)
 
-class VerifyBinCfgBuild765779Tests(unittest.TestCase):
-    """Integration & empirical recall tests against Build 765779 binaries (auto-skipped if absent)."""
+    def test_check_b_scans_all_pgo_lto_cold_fragments(self) -> None:
+        from tools.bin_cfg.check_b_nofpr import run_check_b
 
+        # Hot fragment is clean, but GCC LTO `.cold` fragment clobbers xmm0.
+        stub = _StubBinaryImage(
+            "sysv",
+            0,
+            {
+                0x1000: [vbc.Insn(0x1000, "xor", "eax,eax"), vbc.Insn(0x1002, "ret", "")],
+                0x2000: [vbc.Insn(0x2000, "ret", "")],
+                0x9000: [vbc.Insn(0x9000, "xorps", "xmm0,xmm0"), vbc.Insn(0x9003, "ret", "")],
+            },
+        )
+        # Note `.cold` appears at a different address than the hot entry.
+        stub.sym_to_rvas = {
+            "sj_dir_test_wrapper.cold": {0x9000, 0x2000},
+            "sj_dir_test_wrapper.lto_priv.0": {0x1000},
+        }
+        stub.rva_to_sym = {0x9000: "sj_dir_test_wrapper.cold", 0x1000: "sj_dir_test_wrapper.lto_priv.0"}
+        stub.cg_direct = {}
+        stub.indirect_calls = {}
+        stub.plt_rva_to_name = {}
+
+        findings = run_check_b(stub, {"sj_dir_test_wrapper": ["Test:Method"]}, [], [])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].status, "XMM_VIOLATION")
+        self.assertEqual(findings[0].functions_scanned, 3)
+        self.assertTrue(any("sj_dir_test_wrapper.cold" in v for v in findings[0].violations))
+
+    def test_cli_explicit_missing_inputs_fail_with_exit_2(self) -> None:
+        import subprocess
+
+        for extra_args in (
+            ["--dst-dir", "/nonexistent/sj_missing_dst_dir"],
+            ["--bin-lin", "/nonexistent/dontstarve_dedicated_server_nullrenderer_x64"],
+            ["--build", "765779", "--dst-dir", "/nonexistent/sj_missing_765779"],
+        ):
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "tools/verify_bin_cfg.py"), *extra_args],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 2, f"Expected exit 2 for {extra_args}, got {proc.returncode}: {proc.stdout} {proc.stderr}")
+
+
+class VerifyBinCfgActiveBuildTests(unittest.TestCase):
+    """Integration & empirical recall tests against active DST build binaries (auto-skipped if absent/mismatched)."""
+
+    bundle: object
     bin_cli: vbc.BinaryImage
     bin_srv: vbc.BinaryImage
     bin_lin: vbc.BinaryImage
@@ -109,23 +180,43 @@ class VerifyBinCfgBuild765779Tests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        missing = [
-            p
-            for p in (vbc.DEFAULT_BIN_WIN64_CLI, vbc.DEFAULT_BIN_WIN64_SRV, vbc.DEFAULT_BIN_LINUX_SRV)
-            if not p.is_file()
-        ]
-        if missing:
-            raise unittest.SkipTest(f"DST Build 765779 binaries not installed: {missing}")
+        sys.path.insert(0, str(ROOT))
+        from tools.dst_build.schema import (
+            discover_binary_triple,
+            find_supported_build,
+            verify_triple_identities,
+        )
 
-        rvas_h = vbc.read_repo_file(ROOT, "dst/opt/sj_dst_win64_rvas.h", "WORKTREE")
-        inj_win = vbc.read_repo_file(ROOT, "dst/inject/sj_dst_inject_win64.c", "WORKTREE")
-        inj_lin = vbc.read_repo_file(ROOT, "dst/inject/sj_dst_inject.c", "WORKTREE")
+        triple = discover_binary_triple()
+        missing = [p for p in triple.values() if not p.is_file()]
+        if missing:
+            raise unittest.SkipTest(f"DST binaries not installed: {missing}")
+        bundle = find_supported_build(triple["windows_client"], "windows_client", ROOT)
+        if bundle is None:
+            raise unittest.SkipTest("Installed client is outside the release set")
+        cls.bundle = bundle
+        ok_id, _, id_errs = verify_triple_identities(bundle, triple, repo=ROOT)
+        if not ok_id:
+            raise unittest.SkipTest(
+                f"Installed DST binaries do not match client Build {bundle.build_id}: {id_errs}"
+            )
+
+        overrides = profile_overrides(bundle.build_id)
+        rvas_h = vbc.read_repo_file(ROOT, "dst/opt/sj_dst_win64_rvas.h", "WORKTREE", overrides=overrides)
+        inj_win = vbc.read_repo_file(ROOT, "dst/inject/sj_dst_inject_win64.c", "WORKTREE", overrides=overrides)
+        inj_lin = vbc.read_repo_file(ROOT, "dst/inject/sj_dst_inject.c", "WORKTREE", overrides=overrides)
         rvas_map = vbc.parse_win64_rvas(rvas_h)
         cls.cli_sinks, cls.srv_sinks, cls.lin_sinks = vbc.parse_lua_sinks(inj_win, inj_lin)
+        cls.rvas_map = rvas_map
+        cls.lin_rvas = {
+            e[0]: int(e[1].rstrip("ULu"), 16)
+            for e in bundle.bindings["linux_engine_rvas"]
+            if e[1].startswith("0x")
+        }
 
-        cls.bin_cli = vbc.BinaryImage("win64_cli", vbc.DEFAULT_BIN_WIN64_CLI, is_pe=True, abi="win64")
-        cls.bin_srv = vbc.BinaryImage("win64_srv", vbc.DEFAULT_BIN_WIN64_SRV, is_pe=True, abi="win64")
-        cls.bin_lin = vbc.BinaryImage("linux_srv", vbc.DEFAULT_BIN_LINUX_SRV, is_pe=False, abi="sysv")
+        cls.bin_cli = vbc.BinaryImage("win64_cli", triple["windows_client"], is_pe=True, abi="win64")
+        cls.bin_srv = vbc.BinaryImage("win64_srv", triple["windows_server"], is_pe=True, abi="win64")
+        cls.bin_lin = vbc.BinaryImage("linux_srv", triple["linux_server"], is_pe=False, abi="sysv")
 
         cls.bin_srv.discover_component_vtables(
             (
@@ -141,42 +232,39 @@ class VerifyBinCfgBuild765779Tests(unittest.TestCase):
                 rvas_map["rm3.comp_getnet_this"][1],
             )
         )
-        cls.bin_lin.discover_component_vtables()
+        cls.bin_lin.discover_component_vtables(linux_anchors=bundle.linux_comp_anchors())
         cls.bin_srv.discover_sleep_predicate_vtables()
         cls.bin_cli.discover_sleep_predicate_vtables()
         cls.bin_lin.discover_sleep_predicate_vtables()
 
     def test_discover_sleep_predicate_vtables_all_binaries(self) -> None:
-        # Win64 Client: global 0x1405faaf0, TrySleepEntity 0x11a2f0 / 0x11a1f0
-        self.assertEqual(self.bin_cli.sleep_singleton_rvas, [0x5FAAF0])
-        self.assertEqual(self.bin_cli.sleep_vtables, [0x4F38D0, 0x4F38D8, 0x4F38E0])
-        self.assertEqual(self.bin_cli.sleep_vslot0_targets, {0x241290, 0x241320, 0x241420})
-        self.assertTrue({0x11A1F0, 0x11A2F0}.issubset(self.bin_cli.sleep_vcall_fns))
+        exp_cli_nm = int(self.bundle.bindings["win64_engine_profiles"]["windows_client"]["g_netmgr"], 16)
+        exp_srv_nm = int(self.bundle.bindings["win64_engine_profiles"]["windows_server"]["g_netmgr"], 16)
+        exp_lin_nm = self.lin_rvas["DST_OFF_NM_GLOBAL_PTR"]
 
-        # Win64 Server: global 0x140564400, TrySleepEntity 0x10d4b0 / 0x10d3b0
-        self.assertEqual(self.bin_srv.sleep_singleton_rvas, [0x564400])
-        self.assertEqual(self.bin_srv.sleep_vtables, [0x46B648, 0x46B650, 0x46B658])
-        self.assertEqual(self.bin_srv.sleep_vslot0_targets, {0x1F2890, 0x1F2920, 0x1F2A20})
-        self.assertTrue({0x10D3B0, 0x10D4B0}.issubset(self.bin_srv.sleep_vcall_fns))
-
-        # Linux Server: global 0x57dda8, TrySleepEntity 0x1b3280 / 0x1b2fa0
-        self.assertEqual(self.bin_lin.sleep_singleton_rvas, [0x57DDA8])
-        self.assertEqual(self.bin_lin.sleep_vtables, [0x51A4D0, 0x51A4E8, 0x51A500])
-        self.assertEqual(self.bin_lin.sleep_vslot0_targets, {0x2747C0, 0x274960, 0x2749E0})
-        self.assertTrue({0x1B2FA0, 0x1B3280}.issubset(self.bin_lin.sleep_vcall_fns))
+        for bimg, exp_nm, min_comps in (
+            (self.bin_cli, exp_cli_nm, 60),
+            (self.bin_srv, exp_srv_nm, 60),
+            (self.bin_lin, exp_lin_nm, 43),
+        ):
+            self.assertGreaterEqual(len(bimg.comp_vtables), min_comps, bimg.name)
+            self.assertEqual(bimg.sleep_singleton_rvas, [exp_nm], bimg.name)
+            self.assertEqual(len(bimg.sleep_vtables), 3, bimg.name)
+            self.assertEqual(len(bimg.sleep_vslot0_targets), 3, bimg.name)
+            self.assertGreaterEqual(len(bimg.sleep_vcall_fns), 2, bimg.name)
 
     def test_check_c_worktree_zero_fp_and_trysleepentity_traced(self) -> None:
         res = vbc.run_verification_for_rev(
-            ROOT, "WORKTREE", self.bin_cli, self.bin_srv, self.bin_lin, None, None, {"C"}
+            ROOT, "WORKTREE", self.bin_cli, self.bin_srv, self.bin_lin, None, None, {"C"}, bundle=self.bundle
         )
         self.assertEqual(vbc.evaluate_strict_failures(res), [])
 
         expected_sleep_targets = {
-            "win64_cli": ("direct.fn_tr_set_pos", "sj_srv_dir_tr_set_pos", "0x11a2f0 -> [vcall+0x0]->0x241420"),
-            "win64_srv": ("direct.fn_tr_set_pos", "sj_srv_dir_tr_set_pos", "0x10d4b0 -> [vcall+0x0]->0x1f2a20"),
-            "linux_srv": ("DST_OFF_DB_TRANSFORM_SETPOS_FN", "sj_dir_transform_set_pos", "0x1b3280 -> [vcall+0x0]->0x2747c0"),
+            "win64_cli": ("direct.fn_tr_set_pos", "sj_srv_dir_tr_set_pos", self.bin_cli),
+            "win64_srv": ("direct.fn_tr_set_pos", "sj_srv_dir_tr_set_pos", self.bin_srv),
+            "linux_srv": ("DST_OFF_DB_TRANSFORM_SETPOS_FN", "sj_dir_transform_set_pos", self.bin_lin),
         }
-        for bname, (rva_nm, wrap_nm, needle) in expected_sleep_targets.items():
+        for bname, (rva_nm, wrap_nm, bimg) in expected_sleep_targets.items():
             hits = [
                 f
                 for f in res["check_c"][bname]
@@ -187,14 +275,18 @@ class VerifyBinCfgBuild765779Tests(unittest.TestCase):
             self.assertEqual(finding["status"], "GUARDED")
             sleep_paths = [p for p in finding["vcall_tier1_paths"] if p["via_sleep_vcall"]]
             self.assertEqual(len(sleep_paths), 3, f"Expected all 3 sleep predicates in {bname}")
-            self.assertTrue(any(needle in p["path_str"] for p in sleep_paths))
+            for tgt in bimg.sleep_vslot0_targets:
+                needle = f"[vcall+0x0]->0x{tgt:x}"
+                self.assertTrue(any(needle in p["path_str"] for p in sleep_paths), f"{bname} missing {needle}")
             self.assertTrue(all(p["distance_pos_offset"] == 0x50 for p in sleep_paths))
 
     def test_check_c_catches_synthetic_unguarded_and_starvejit63_regressions(self) -> None:
+        tr_srv, tr_cli = self.rvas_map["direct.fn_tr_set_pos"]
+        tr_lin = self.lin_rvas["DST_OFF_DB_TRANSFORM_SETPOS_FN"]
         cases = [
-            (self.bin_cli, self.cli_sinks, True, 0x94B70, 0x94B70, {0x18, 0xB0, 0xB8}, {0x18, 0x38, 0x3C, 0x40, 0xB0, 0xB8, 0x1C9, 0x268}),
-            (self.bin_srv, self.srv_sinks, False, 0x89780, None, {0x18, 0xB0, 0xB8}, {0x18, 0x38, 0x3C, 0x40, 0xB0, 0xB8, 0x1C9, 0x268}),
-            (self.bin_lin, self.lin_sinks, False, 0x150CB0, None, {0x18, 0x90, 0x98}, {0x18, 0x38, 0x3C, 0x40, 0x90, 0x98, 0x1B1, 0x220}),
+            (self.bin_cli, self.cli_sinks, True, tr_cli, tr_cli, {0x18, 0xB0, 0xB8}, {0x18, 0x38, 0x3C, 0x40, 0xB0, 0xB8, 0x1C9, 0x268}),
+            (self.bin_srv, self.srv_sinks, False, tr_srv, None, {0x18, 0xB0, 0xB8}, {0x18, 0x38, 0x3C, 0x40, 0xB0, 0xB8, 0x1C9, 0x268}),
+            (self.bin_lin, self.lin_sinks, False, tr_lin, None, {0x18, 0x90, 0x98}, {0x18, 0x38, 0x3C, 0x40, 0x90, 0x98, 0x1B1, 0x220}),
         ]
         for bimg, sinks, use_cli, rva_srv, rva_cli, plat_only_offs, localpos_offs in cases:
             # 1. Completely unguarded SetPosition wrapper -> UNGUARDED_REENTRY

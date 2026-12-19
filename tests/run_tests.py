@@ -1027,6 +1027,12 @@ def main():
     assert "R33_VM_OPT_OK" in run([SJ, r33_path], env=env_presize_m0, timeout=60)
     env_r33_nosh = dict(os.environ, STARVEJIT_TNEW_PRESIZE="1", STARVEJIT_NO_SHAPE="1")
     env_r33_sh = dict(os.environ, STARVEJIT_TNEW_PRESIZE="1", STARVEJIT_SHAPE="1")
+    sparse = os.path.join(ROOT, "tests", "conformance", "core", "test_sparse_tables.lua")
+    for flags in ([], ["-joff"]):
+        assert "SPARSE_TABLES_OK" in run([SJ, *flags, sparse], env=env_r33_sh, timeout=60)
+    assert "R31_VM_OPT_OK" in run(
+        [SJ, os.path.join(rounds_dir, "test_r31_vm_opt.lua")], env=env_r33_sh, timeout=60)
+    print("  [PASS] shaped sparse tables and next(t) emptiness after deletion")
     assert "R33_VM_OPT_OK" in run([SJ, r33_path], env=env_r33_nosh, timeout=60)
     assert "R33_VM_OPT_OK" in run([SJ, r33_path], env=env_r33_sh, timeout=60)
     print("  [PASS] rounds/test_r33_vm_opt.lua (STARVEJIT_TNEW_PRESIZE=1 JIT/interp + MJIT=0 + SHAPE=0/1)")

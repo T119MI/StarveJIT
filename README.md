@@ -12,7 +12,9 @@
   <a href="CHANGELOG.md">更新日志</a>
 </p>
 
-当前版本：**v1.2.7** · 适配版本：**DST Build 765779（64 位）** — Windows（客户端及自建房）/ Linux & Steam Deck（Proton）/ Linux 专用服务器。
+**StarveJIT v1.2.8** 支持 64 位 DST **768736、768513、765779**。启动时自动匹配游戏版本。Windows 客户端、自建房、Windows 专用服务器及 Linux / Steam Deck 的 Proton 客户端使用 Windows 包。原生 Linux 专用服务器使用 Linux 包。
+
+联机时，客户端和服务端仍需使用相同的游戏版本。遇到未适配版本时，游戏沿用原版 Lua 运行时。
 
 ## 性能对比
 
@@ -103,7 +105,8 @@ make test       # 运行自动化测试套件
 
 常用调试环境变量（Windows / Linux 通用，完整列表见 [docs/env-vars.md](docs/env-vars.md)）：
 - `STARVEJIT_DST_DISABLE=1`：临时跳过注入，直接以原版运行
-- `STARVEJIT_DST_JIT=0`：关闭 JIT 编译器，仅使用解释器模式
+- `STARVEJIT_DST_JIT=0` 关闭 JIT 编译器，仅使用解释器模式。
+- `STARVEJIT_DST_OPT_ANIM_MESH_CACHE=1` 在 Windows 或 Proton 客户端试用动画缓存。默认关闭，试用时可重点观察多层动画和半透明效果。
 - `STARVEJIT_REPORTS=0`：关闭本进程故障上报（开发与实机测试务必开启）
 
 开发者与协作文档：[AGENTS.md](AGENTS.md)（架构图、避坑守则与测试矩阵）· [REQUIREMENTS.md](REQUIREMENTS.md) · [docs/updating-dst-build.md](docs/updating-dst-build.md) · [docs/windows-crash-reporting.md](docs/windows-crash-reporting.md)

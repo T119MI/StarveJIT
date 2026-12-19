@@ -7,6 +7,7 @@
 */
 
 #include <stdio.h>
+#include <limits.h>
 
 #define lib_base_c
 #define LUA_LIB
@@ -48,12 +49,9 @@
 LJLIB_ASM(assert)		LJLIB_REC(.)
 {
   lj_lib_checkany(L, 1);
-  if (L->top == L->base+1)
+  if (L->top == L->base+1 || tvisnil(L->base+1))
     lj_err_caller(L, LJ_ERR_ASSERT);
-  else if (tvisstr(L->base+1) || tvisnumber(L->base+1))
-    lj_err_callermsg(L, strdata(lj_lib_checkstr(L, 2)));
-  else
-    lj_err_run(L);
+  lj_err_callermsg(L, strdata(lj_lib_checkstr(L, 2)));
   return FFH_UNREACHABLE;
 }
 
@@ -362,29 +360,39 @@ LJLIB_ASM(tonumber)		LJLIB_REC(.)
     }
 #endif
   } else {
-    const char *p = strdata(lj_lib_checkstr(L, 1));
-    char *ep;
-    unsigned int neg = 0;
-    unsigned long long ul;
+    /* Lua 5.1 uses unsigned long (LP64 on Linux, LLP64 on Win64).
+    ** Parse it here so the host CRT cannot add a C23 0b prefix. */
+    const uint8_t *p = (const uint8_t *)strdata(lj_lib_checkstr(L, 1)), *first;
+    unsigned long value = 0, cutoff;
+    int neg, overflow = 0;
     if (base < 2 || base > 36)
       lj_err_arg(L, 2, LJ_ERR_BASERNG);
-    while (lj_char_isspace((unsigned char)(*p))) p++;
-    if (*p == '-') { p++; neg = 1; } else if (*p == '+') { p++; }
-    if (lj_char_isalnum((unsigned char)(*p))) {
-      ul = strtoull(p, &ep, base);
-      if (p != ep) {
-	while (lj_char_isspace((unsigned char)(*ep))) ep++;
-	if (*ep == '\0') {
-	  if (LJ_DUALNUM && LJ_LIKELY(ul < 0x80000000u+neg)) {
-	    if (neg) ul = ~ul+1u;
-	    setintV(L->base-1-LJ_FR2, (int32_t)ul);
-	  } else {
-	    lua_Number n = (lua_Number)ul;
-	    if (neg) n = -n;
-	    setnumV(L->base-1-LJ_FR2, n);
-	  }
-	  return FFH_RES(1);
-	}
+    while (lj_char_isspace(*p)) p++;
+    neg = *p == '-';
+    if (neg || *p == '+') p++;
+    if (base == 16 && *p == '0' && (p[1] | 32) == 'x') p += 2;
+    first = p;
+    cutoff = ULONG_MAX / (unsigned)base;
+    for (;;) {
+      unsigned digit = lj_char_isdigit(*p) ? (unsigned)(*p - '0') :
+                       (unsigned)((*p | 32) - 'a') + 10u;
+      if (!lj_char_isalnum(*p) || digit >= (unsigned)base) break;
+      if (value > cutoff || value * base > ULONG_MAX - digit) overflow = 1;
+      value = value * base + digit;
+      p++;
+    }
+    if (p != first) {
+      while (lj_char_isspace(*p)) p++;
+      if (!*p) {
+#if LJ_ABI_WIN
+        if (overflow) value = ULONG_MAX;
+        if (neg) value = 0UL - value;
+#else
+        if (overflow) value = ULONG_MAX;
+        else if (neg) value = 0UL - value;
+#endif
+        setnumV(L->base-1-LJ_FR2, (lua_Number)value);
+        return FFH_RES(1);
       }
     }
   }
@@ -398,6 +406,14 @@ LJLIB_ASM(tostring)		LJLIB_REC(.)
   cTValue *mo;
   L->top = o+1;  /* Only keep one argument. */
   if (!tvisnil(mo = lj_meta_lookup(L, o, MM_tostring))) {
+    if (L != mainthread(G(L))) {
+      /* Keep the C boundary visible to coroutine.yield. */
+      copyTV(L, L->top++, mo);
+      copyTV(L, L->top++, o);
+      lua_call(L, 1, 1);
+      copyTV(L, L->base-1-LJ_FR2, L->top-1);
+      return FFH_RES(1);
+    }
     copyTV(L, L->base-1-LJ_FR2, mo);  /* Replace callable. */
     return FFH_TAILCALL;
   }
@@ -423,42 +439,25 @@ LJLIB_CF(error)
 LJLIB_ASM(pcall)		LJLIB_REC(.)
 {
   lj_lib_checkany(L, 1);
-  lj_lib_checkfunc(L, 2);  /* For xpcall only. */
+  lj_lib_checkany(L, 2);  /* xpcall checks the handler only on error. */
   return FFH_UNREACHABLE;
 }
 LJLIB_ASM_(xpcall)		LJLIB_REC(.)
 
 /* -- Base library: load Lua code ----------------------------------------- */
 
-static int load_aux(lua_State *L, int status, int envarg)
+static int load_aux(lua_State *L, int status)
 {
-  if (status == LUA_OK) {
-    /*
-    ** Set environment table for top-level function.
-    ** Don't do this for non-native bytecode, which returns a prototype.
-    */
-    if (tvistab(L->base+envarg-1) && tvisfunc(L->top-1)) {
-      GCfunc *fn = funcV(L->top-1);
-      GCtab *t = tabV(L->base+envarg-1);
-      setgcref(fn->c.env, obj2gco(t));
-      lj_gc_objbarrier(L, fn, t);
-    }
-    return 1;
-  } else {
-    setnilV(L->top-2);
-    return 2;
-  }
+  if (status == LUA_OK) return 1;
+  setnilV(L->top-2);
+  return 2;
 }
 
 LJLIB_CF(loadfile)
 {
   GCstr *fname = lj_lib_optstr(L, 1);
-  GCstr *mode = lj_lib_optstr(L, 2);
-  int status;
-  lua_settop(L, 3);  /* Ensure env arg exists. */
-  status = luaL_loadfilex(L, fname ? strdata(fname) : NULL,
-			  mode ? strdata(mode) : NULL);
-  return load_aux(L, status, 3);
+  lua_settop(L, 1);
+  return load_aux(L, luaL_loadfile(L, fname ? strdata(fname) : NULL));
 }
 
 static const char *reader_func(lua_State *L, void *ud, size_t *size)
@@ -472,8 +471,8 @@ static const char *reader_func(lua_State *L, void *ud, size_t *size)
     *size = 0;
     return NULL;
   } else if (tvisstr(L->top) || tvisnumber(L->top)) {
-    copyTV(L, L->base+4, L->top);  /* Anchor string in reserved stack slot. */
-    return lua_tolstring(L, 5, size);
+    copyTV(L, L->base+2, L->top);  /* Anchor string in reserved stack slot. */
+    return lua_tolstring(L, 3, size);
   } else {
     lj_err_caller(L, LJ_ERR_RDRSTR);
     return NULL;
@@ -482,38 +481,20 @@ static const char *reader_func(lua_State *L, void *ud, size_t *size)
 
 LJLIB_CF(load)
 {
-  GCstr *name = lj_lib_optstr(L, 2);
-  GCstr *mode = lj_lib_optstr(L, 3);
-  int status;
-  if (L->base < L->top &&
-      (tvisstr(L->base) || tvisnumber(L->base) || tvisbuf(L->base))) {
-    const char *s;
-    MSize len;
-    if (tvisbuf(L->base)) {
-      SBufExt *sbx = bufV(L->base);
-      s = sbx->r;
-      len = sbufxlen(sbx);
-      if (!name) name = &G(L)->strempty;  /* Buffers are not NUL-terminated. */
-    } else {
-      GCstr *str = lj_lib_checkstr(L, 1);
-      s = strdata(str);
-      len = str->len;
-    }
-    lua_settop(L, 4);  /* Ensure env arg exists. */
-    status = luaL_loadbufferx(L, s, len, name ? strdata(name) : s,
-			      mode ? strdata(mode) : NULL);
-  } else {
-    lj_lib_checkfunc(L, 1);
-    lua_settop(L, 5);  /* Reserve a slot for the string from the reader. */
-    status = lua_loadx(L, reader_func, NULL, name ? strdata(name) : "=(load)",
-		       mode ? strdata(mode) : NULL);
-  }
-  return load_aux(L, status, 4);
+  GCstr *name;
+  lj_lib_checkfunc(L, 1);
+  name = lj_lib_optstr(L, 2);
+  lua_settop(L, 3);  /* Anchor reader chunks across GC. */
+  return load_aux(L, lua_load(L, reader_func, NULL,
+                              name ? strdata(name) : "=(load)"));
 }
 
 LJLIB_CF(loadstring)
 {
-  return lj_cf_load(L);
+  GCstr *src = lj_lib_checkstr(L, 1);
+  GCstr *name = lj_lib_optstr(L, 2);
+  return load_aux(L, luaL_loadbuffer(L, strdata(src), src->len,
+                                    name ? strdata(name) : strdata(src)));
 }
 
 LJLIB_CF(dofile)
@@ -538,13 +519,13 @@ LJLIB_CF(gcinfo)
 LJLIB_CF(collectgarbage)
 {
   int opt = lj_lib_checkopt(L, 1, LUA_GCCOLLECT,  /* ORDER LUA_GC* */
-    "\4stop\7restart\7collect\5count\1\377\4step\10setpause\12setstepmul\1\377\11isrunning");
+    "\4stop\7restart\7collect\5count\1\377\4step\10setpause\12setstepmul");
   int32_t data = lj_lib_optint(L, 2, 0);
   if (opt == LUA_GCCOUNT) {
     setnumV(L->top, (lua_Number)G(L)->gc.total/1024.0);
   } else {
     int res = lua_gc(L, opt, data);
-    if (opt == LUA_GCSTEP || opt == LUA_GCISRUNNING)
+    if (opt == LUA_GCSTEP)
       setboolV(L->top, res);
     else
       setintV(L->top, res);
@@ -582,19 +563,13 @@ LJLIB_CF(newproxy)
   return 1;
 }
 
-LJLIB_PUSH("tostring")
 LJLIB_CF(print)
 {
   ptrdiff_t i, nargs = L->top - L->base;
-  cTValue *tv = lj_tab_getstr(tabref(L->env), strV(lj_lib_upvalue(L, 1)));
+  cTValue *tv;
   int shortcut;
-  if (tv && !tvisnil(tv)) {
-    copyTV(L, L->top++, tv);
-  } else {
-    setstrV(L, L->top++, strV(lj_lib_upvalue(L, 1)));
-    lua_gettable(L, LUA_GLOBALSINDEX);
-    tv = L->top-1;
-  }
+  lua_getglobal(L, "tostring");
+  tv = L->top-1;
   shortcut = (tvisfunc(tv) && funcV(tv)->c.ffid == FF_tostring) &&
 	     !gcrefu(basemt_it(G(L), LJ_TNUMX));
   for (i = 0; i < nargs; i++) {
@@ -661,19 +636,14 @@ LJLIB_CF(coroutine_running)
 #endif
 }
 
-LJLIB_CF(coroutine_isyieldable)
-{
-  setboolV(L->top++, cframe_canyield(L->cframe));
-  return 1;
-}
-
 LJLIB_CF(coroutine_create)
 {
   lua_State *L1;
-  if (!(L->base < L->top && tvisfunc(L->base)))
-    lj_err_argt(L, 1, LUA_TFUNCTION);
+  GCfunc *fn = lj_lib_checkfunc(L, 1);
+  if (!isluafunc(fn) || islibluafunc(fn))
+    lj_err_arg(L, 1, LJ_ERR_NOLFUNC);
   L1 = lua_newthread(L);
-  setfuncV(L, L1->top++, funcV(L->base));
+  setfuncV(L, L1->top++, fn);
   return 1;
 }
 

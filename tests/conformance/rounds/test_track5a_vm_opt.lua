@@ -21,9 +21,10 @@ local prof = (rawget(_G, "starvejit") and starvejit.profiler) or nil
 -- ============================================================================
 do
   local function alloc_big_table(target_kb)
-    -- Each table entry with a 4-field subtable uses ~170 bytes in StarveJIT.
+    -- Use the smallest layout so the retained graph exceeds 10 MiB in
+    -- shape mode too (64-byte header, four values and one array slot).
     local t = {}
-    local n = math.floor(target_kb * 6.5)
+    local n = math.ceil(target_kb * 1024 / (64 + 4*8 + 8))
     for i = 1, n do
       t[i] = { a = i, b = i * 2, c = i * 3, d = i * 4 }
     end

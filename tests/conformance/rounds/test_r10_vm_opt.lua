@@ -209,7 +209,8 @@ do
   collectgarbage("collect")
   local base_kb = collectgarbage("count")
   local hold = {}
-  local ka, kb, kc, kd, ke = "ga", "gb", "gc", "gd", "ge"
+  -- A boolean hash key keeps this a hash allocation even with SJShape on.
+  local ka, kb, kc, kd, ke = true, "gb", "gc", "gd", "ge"
   for i = 1, 1000 do
     hold[i * 3 - 2] = { [ka] = i }                                         -- 112B
     hold[i * 3 - 1] = { [ka] = i, [kb] = i, [kc] = i }                     -- 160B

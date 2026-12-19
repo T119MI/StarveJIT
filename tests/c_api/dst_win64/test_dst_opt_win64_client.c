@@ -3,7 +3,7 @@
 **
 ** Cross-compiled with x86_64-w64-mingw32-gcc and executed natively on Win64
 ** (linking directly against lib/libstarvejit_win64.a and #including
-** dst/sj_dst_opt_win64.c under -DSTARVEJIT_WIN64_CLI_UNIT_TEST).
+** dst/opt/sj_dst_opt_win64.c under -DSTARVEJIT_WIN64_CLI_UNIT_TEST).
 **
 ** Verifies:
 **   1. STARVEJIT-10 / STARVEJIT-14 regression proof: CONSTRUCT -> POST_CONSTRUCT
@@ -68,9 +68,10 @@ static int g_failures = 0;
 } while (0)
 
 #define RUN_TEST(fn) do { \
+  int before_failures = g_failures; \
   g_tests_run++; \
   fn(); \
-  printf("  [PASS] %s\n", #fn); \
+  printf("  [%s] %s\n", g_failures == before_failures ? "PASS" : "FAIL", #fn); \
 } while (0)
 
 /* =========================================================================
@@ -308,8 +309,7 @@ typedef struct MockEntity {
 } MockEntity;
 
 typedef struct MockPhysics {
-  uint8_t raw[0xc0]; /* +0x18: ent, +0x28: trans, +0x40: pw, +0x78: body, +0x98: motion,
-                        +0xa4: m_active, +0xa5: dontRemoveOnSleep, +0xa6: uint16 forceActive */
+  uint8_t raw[0x120]; /* SJ_PHYS_WIN_OFF_* layout */
   uint32_t ent_idx;
 } MockPhysics;
 
@@ -495,7 +495,7 @@ static void mock_orig_phys_add_body(void *phys_p)
 {
   MockPhysics *mp = (MockPhysics *)phys_p;
   MockReplica *r = &g_mock_reps[mp->ent_idx];
-  uint8_t *body = *(uint8_t **)(mp->raw + 0x78);
+  uint8_t *body = *(uint8_t **)(mp->raw + SJ_PHYS_WIN_OFF_BODY);
   const float *bpos = (const float *)(body + 0x40);
   const float *tpos = (const float *)(r->trans.raw + 0x38);
 
@@ -516,7 +516,7 @@ static void mock_orig_phys_add_body(void *phys_p)
 static void mock_orig_phys_remove_body(void *phys_p)
 {
   uint8_t *phys = (uint8_t *)phys_p;
-  uint8_t *body = *(uint8_t **)(phys + 0x78);
+  uint8_t *body = *(uint8_t **)(phys + SJ_PHYS_WIN_OFF_BODY);
   if (body)
     *(void **)(body + 0xc8) = NULL;
 }
@@ -610,14 +610,14 @@ static void *mock_conn_alloc_rep(void *conn, SjRakBitStream *bs, void *rm)
 
   /* Wire PhysicsComponent + TransformComponent + btRigidBody at (0,0,0) */
   r->phys.ent_idx = idx;
-  *(void **)(r->phys.raw + 0x18) = &r->ent;
-  *(void **)(r->phys.raw + 0x28) = &r->trans;
-  *(void **)(r->phys.raw + 0x40) = &g_mock_pw;
-  *(void **)(r->phys.raw + 0x78) = &r->body;
-  *(void **)(r->phys.raw + 0x98) = &r->motion;
-  r->phys.raw[0xa4] = 1; /* m_active = true */
-  r->phys.raw[0xa5] = 0;
-  *(uint16_t *)(r->phys.raw + 0xa6) = 0;
+  *(void **)(r->phys.raw + SJ_PHYS_WIN_OFF_OWNER_ENT) = &r->ent;
+  *(void **)(r->phys.raw + SJ_PHYS_WIN_OFF_TRANSFORM) = &r->trans;
+  *(void **)(r->phys.raw + SJ_PHYS_WIN_OFF_WORLD) = &g_mock_pw;
+  *(void **)(r->phys.raw + SJ_PHYS_WIN_OFF_BODY) = &r->body;
+  *(void **)(r->phys.raw + SJ_PHYS_WIN_OFF_MOTION_STATE) = &r->motion;
+  r->phys.raw[SJ_PHYS_WIN_OFF_ACTIVE] = 1; /* m_active = true */
+  r->phys.raw[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] = 0;
+  *(uint16_t *)(r->phys.raw + SJ_PHYS_WIN_OFF_WAKE_CNT) = 0;
 
   if (ent_kind == ENT_KIND_CONTAINER_CLASSIFIED) {
     /* Exact mirror of container_classified.lua:1099:
@@ -913,7 +913,7 @@ static void build_rm3_packet(PacketBuf *pb, int id,
 static void env_reset(int join_complete)
 {
   if (!g_fake_exe_base)
-    g_fake_exe_base = (uint8_t *)calloc(1, 0x600000);
+    g_fake_exe_base = (uint8_t *)calloc(1, 0x700000);
   if (!g_test_L) {
     g_test_L = luaL_newstate();
     CHECK(g_test_L != NULL);
@@ -929,7 +929,7 @@ static void env_reset(int join_complete)
   memset(g_fake_net_mgr, 0, sizeof(g_fake_net_mgr));
   g_fake_net_mgr[0x309] = 0; /* pure client */
   g_fake_net_mgr[0x500] = 1; /* m_doneLoadingMap = 1 */
-  *(uint8_t **)(g_fake_exe_base + 0x5faaf0UL) = g_fake_net_mgr;
+  *(uint8_t **)(g_fake_exe_base + g_cli_rvas->g_netmgr) = g_fake_net_mgr;
   g_opt_exe_base = (uintptr_t)g_fake_exe_base;
 
   memset(g_fake_sim, 0, sizeof(g_fake_sim));
@@ -1716,6 +1716,8 @@ static void test_budget_zero_and_phys_defer_off(void)
   }
 }
 
+#include "anim_mesh_tests.inc"
+
 /* =========================================================================
 ** Test 11: Same-Frame Fallthrough After PHYSICS_WAKE Drain Finishes Within
 **          Budget, vs Yield When Drain Exhausts Frame Budget
@@ -1871,7 +1873,8 @@ static void test_bloom_cull_row_major_scale_rotation(void)
 
 int main(void)
 {
-  printf("=== StarveJIT Win64 Client Opt 3 (NetPace+PhysDefer) Test Suite ===\n");
+  setvbuf(stdout, NULL, _IONBF, 0);
+  printf("=== StarveJIT Win64 Client NetPace, PhysDefer and AnimMeshCache ===\n");
   RUN_TEST(test_atomic_construct_serialize_starvejit10);
   RUN_TEST(test_phys_defer_budgeted_wake_and_fifo);
   RUN_TEST(test_phys_defer_mid_wake_mutations);
@@ -1884,6 +1887,11 @@ int main(void)
   RUN_TEST(test_budget_zero_and_phys_defer_off);
   RUN_TEST(test_phys_wake_drain_same_frame_fallthrough);
   RUN_TEST(test_bloom_cull_row_major_scale_rotation);
+  RUN_TEST(test_anim_mesh_cache);
+  RUN_TEST(test_mesh_children);
+  RUN_TEST(test_mesh_capacity);
+  RUN_TEST(test_renderbuffer_release);
+  RUN_TEST(test_mesh_plugin_handoff);
 
   if (g_test_L) {
     sj_dst_opt_win64_on_lua_close(g_test_L);

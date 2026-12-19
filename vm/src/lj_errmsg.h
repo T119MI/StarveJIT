@@ -55,7 +55,7 @@ ERRDEF(FORSTEP,	LUA_QL("for") " step must be a number")
 
 /* C API checks. */
 ERRDEF(NOENV,	"no calling environment")
-ERRDEF(CYIELD,	"attempt to yield across C-call boundary")
+ERRDEF(CYIELD,	"attempt to yield across metamethod/C-call boundary")
 ERRDEF(BADLU,	"bad light userdata pointer")
 ERRDEF(NOGCMM,	"bad action while in __gc metamethod")
 #if LJ_TARGET_WINDOWS
@@ -99,6 +99,8 @@ ERRDEF(STRPATX,	"pattern too complex")
 ERRDEF(STRCAPI,	"invalid capture index")
 ERRDEF(STRCAPN,	"too many captures")
 ERRDEF(STRCAPU,	"unfinished capture")
+ERRDEF(STRFLAGS, "invalid format (repeated flags)")
+ERRDEF(STRWIDTH, "invalid format (width or precision too long)")
 ERRDEF(STRFMT,	"invalid option " LUA_QS " to " LUA_QL("format"))
 ERRDEF(STRGSRV,	"invalid replacement value (a %s)")
 ERRDEF(BADMODN,	"name conflict for module " LUA_QS)

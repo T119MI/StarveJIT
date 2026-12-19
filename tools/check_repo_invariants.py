@@ -303,12 +303,24 @@ def check_modularity_budgets(errors):
     return checked_files, max_lines, max_file
 
 
+def check_active_dst_build(errors):
+    sys.path.insert(0, str(ROOT))
+    from tools.dst_build.codegen import check_active_build_drift
+    from tools.dst_build.schema import load_active_build
+
+    bundle = load_active_build(repo=ROOT)
+    for msg in check_active_build_drift(bundle, repo=ROOT):
+        errors.append(f"DST build {bundle.build_id} drift: {msg}")
+    return bundle.build_id
+
+
 def main():
     errors = []
     check_bat_files(errors)
     check_ps1_bom(errors)
     ver = check_versions(errors)
     check_workshop_descriptions(errors)
+    dst_build = check_active_dst_build(errors)
     checked_files, max_lines, _ = check_modularity_budgets(errors)
     if errors:
         for err in errors:
@@ -316,7 +328,7 @@ def main():
         sys.exit(1)
     print(
         f"[OK] All repo invariants passed "
-        f"(version={ver}, 3 .bat strict CRLF/ASCII-launcher, 2 .ps1 UTF-8 BOM, "
+        f"(version={ver}, dst_build={dst_build}, 3 .bat strict CRLF/ASCII-launcher, 2 .ps1 UTF-8 BOM, "
         f"dynamic package_release.sh, Workshop descriptions <= {WORKSHOP_DESC_MAX_BYTES}B & zero [code] tags, "
         f"modularity: max {max_lines}/{MODULARITY_MAX_FILE_LINES}L across {checked_files} files & "
         f"dir <= {MODULARITY_MAX_DIR_FILES} files)"

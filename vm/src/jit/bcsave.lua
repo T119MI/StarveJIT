@@ -550,7 +550,7 @@ end
 
 local function bcsave(ctx, input, output)
   local f = readfile(ctx, input)
-  local s = string.dump(f, ctx.mode)
+  local s = (jit.dump or string.dump)(f, ctx.mode)
   local t = ctx.type
   if not t then
     t = detecttype(output)

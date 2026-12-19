@@ -347,21 +347,21 @@ static void *sj_deferred_phys_pop(void)
 /* Exact mirror of PhysicsComponent::UpdateWorldMembership (0x1400a5850..0x1400a58a4). */
 static int sj_phys_should_be_in_world(const uint8_t *phys)
 {
-  const uint8_t *body = *(const uint8_t *const *)(phys + 0x78);
+  const uint8_t *body = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_BODY);
   const uint8_t *ent;
 
   if (!body)
     return 0;
   if (*(void *const *)(body + 0xc8) != NULL)
     return 0; /* already has m_broadphaseHandle */
-  if (phys[0xa4] == 0)
+  if (phys[SJ_PHYS_WIN_OFF_ACTIVE] == 0)
     return 0; /* m_active == false */
-  ent = *(const uint8_t *const *)(phys + 0x18);
+  ent = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_OWNER_ENT);
   if (!ent)
     return 0;
-  if (*(const uint16_t *)(phys + 0xa6) == 0 &&
+  if (*(const uint16_t *)(phys + SJ_PHYS_WIN_OFF_WAKE_CNT) == 0 &&
       ent[0x1c4] != 0 &&
-      phys[0xa5] == 0)
+      phys[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] == 0)
     return 0; /* entity sleeping and not force-active / dontRemoveOnSleep */
   if (*(void *const *)(ent + 0xa0) != NULL)
     return 0; /* entity attached to parent (e.g. inventory/container) */
@@ -375,7 +375,7 @@ static int sj_phys_should_be_in_world(const uint8_t *phys)
    m_broadphaseHandle == NULL; this guards any direct Transform::SetPosition. */
 static void sj_phys_sync_transform_if_needed(uint8_t *phys, uint8_t *body)
 {
-  const uint8_t *trans = *(const uint8_t *const *)(phys + 0x28);
+  const uint8_t *trans = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_TRANSFORM);
   const float *tpos;
   const float *bpos;
 
@@ -384,7 +384,7 @@ static void sj_phys_sync_transform_if_needed(uint8_t *phys, uint8_t *body)
   tpos = (const float *)(trans + 0x38);
   bpos = (const float *)(body + 0x40);
   if (bpos[0] != tpos[0] || bpos[1] != tpos[1] || bpos[2] != tpos[2]) {
-    uint8_t *motion = *(uint8_t *const *)(phys + 0x98);
+    uint8_t *motion = *(uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_MOTION_STATE);
 #ifdef _MSC_VER
     __declspec(align(16)) float xform[16];
 #else
@@ -410,7 +410,7 @@ static void sj_phys_add_rigid_body_hook(void *phys)
 {
   if (g_opt3_phys_defer && g_pending.active && phys != NULL) {
     if (g_in_paced_construct) {
-      const uint8_t *body = *(const uint8_t *const *)((const uint8_t *)phys + 0x78);
+      const uint8_t *body = *(const uint8_t *const *)((const uint8_t *)phys + SJ_PHYS_WIN_OFF_BODY);
       if (body != NULL && *(void *const *)(body + 0xc8) == NULL) {
         if (sj_deferred_phys_add(phys))
           return;
@@ -419,7 +419,7 @@ static void sj_phys_add_rigid_body_hook(void *phys)
       /* NetworkComponent::Deserialize (0x1400a9270) runs Transform::Deserialize
          before PhysicsComponent::Deserialize, so entity is already at real (x,y,z). */
       if (g_pending.deferred_cnt > 0 && sj_deferred_phys_remove(phys)) {
-        uint8_t *body = *(uint8_t *const *)((uint8_t *)phys + 0x78);
+        uint8_t *body = *(uint8_t *const *)((uint8_t *)phys + SJ_PHYS_WIN_OFF_BODY);
         if (body != NULL)
           sj_phys_sync_transform_if_needed((uint8_t *)phys, body);
       }
@@ -430,7 +430,7 @@ static void sj_phys_add_rigid_body_hook(void *phys)
            still-deferred body now, erase it from deferred_phys, sync its
            transform if needed, and let Bullet add it immediately. */
         if (sj_deferred_phys_remove(phys)) {
-          uint8_t *body = *(uint8_t *const *)((uint8_t *)phys + 0x78);
+          uint8_t *body = *(uint8_t *const *)((uint8_t *)phys + SJ_PHYS_WIN_OFF_BODY);
           if (body != NULL)
             sj_phys_sync_transform_if_needed((uint8_t *)phys, body);
         }
@@ -888,8 +888,8 @@ static int sj_pending_drain(int ignore_budget, int64_t prior_ticks)
       while (g_pending.active && g_pending.deferred_cnt > 0 && batch < 16) {
         uint8_t *phys = (uint8_t *)sj_deferred_phys_pop();
         if (phys && sj_phys_should_be_in_world(phys)) {
-          uint8_t *body = *(uint8_t *const *)(phys + 0x78);
-          uint8_t *pw   = *(uint8_t *const *)(phys + 0x40);
+          uint8_t *body = *(uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_BODY);
+          uint8_t *pw   = *(uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_WORLD);
           if (body && pw && *(void *const *)(pw + 0x30) != NULL) {
             sj_phys_sync_transform_if_needed(phys, body);
             g_orig_phys_add_body(phys);
@@ -1370,59 +1370,44 @@ static void sj_rm3_dtor_hook(void *rm)
 
 static int sj_install_opt3_net_pacing(int *out_phys_defer)
 {
+  const SjWin64ClientRvas *C = g_cli_rvas;
   static const uint8_t sig_on_frame[16] = {
     0x40, 0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41,
     0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x81, 0xec
-  };
-  static const uint8_t sig_rm3_dtor[16] = {
-    0x40, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89,
-    0x74, 0x24, 0x40, 0x48, 0x8d, 0x05, 0x6e, 0xdb
-  };
-  static const uint8_t sig_phys_add[16] = {
-    0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b,
-    0x51, 0x78, 0x48, 0x8b, 0xd9, 0x48, 0x85, 0xd2
-  };
-  static const uint8_t sig_phys_remove[16] = {
-    0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b,
-    0x41, 0x78, 0x48, 0x8b, 0xd9, 0x48, 0x85, 0xc0
-  };
-  static const uint8_t sig_phys_dtor[16] = {
-    0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b,
-    0x91, 0x90, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x05
   };
   static const uint8_t sig_bt_set_com[8] = {
     0x8b, 0x81, 0xe8, 0x00, 0x00, 0x00, 0xd1, 0xe8
   };
 
   /* Direct helper 8-byte (4-byte for bs_ignore_bits) signature table */
-  static const struct {
+  const struct {
     uintptr_t rva;
     uint8_t   sig[8];
     size_t    len;
     const char *name;
   } helpers[] = {
-    { 0x38d990UL, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x83}, 8, "rm3_check_flow" },
-    { 0x38acb0UL, {0xb8, 0xff, 0xff, 0x00, 0x00, 0x66, 0x89, 0x41}, 8, "raknet_guid_init" },
-    { 0x38c3b0UL, {0x33, 0xc0, 0xc7, 0x41, 0x04, 0x00, 0x08, 0x00}, 8, "bs_init_default" },
-    { 0x38c450UL, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74}, 8, "bs_init_buf" },
-    { 0x38c510UL, {0x48, 0x83, 0xec, 0x28, 0x80, 0x79, 0x18, 0x00}, 8, "bs_dtor" },
-    { 0x38c540UL, {0x33, 0xc0, 0x89, 0x01, 0x89, 0x41, 0x08, 0xc3}, 8, "bs_reset" },
-    { 0x38c570UL, {0x44, 0x8b, 0x49, 0x08, 0x8b, 0x01, 0x4c, 0x8b}, 8, "bs_read_bit" },
-    { 0x38c630UL, {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74}, 8, "bs_read_bits" },
-    { 0x38ccc0UL, {0x01, 0x51, 0x08, 0xc3, 0x00, 0x00, 0x00, 0x00}, 4, "bs_ignore_bits" },
-    { 0x38ccd0UL, {0x8d, 0x04, 0xd5, 0x00, 0x00, 0x00, 0x00, 0x01}, 8, "bs_ignore_bytes" },
-    { 0x38cfa0UL, {0x48, 0x83, 0xec, 0x28, 0x44, 0x8b, 0x49, 0x08}, 8, "bs_read_bs" },
-    { 0x03e100UL, {0x8b, 0x51, 0x08, 0x8b, 0x01, 0x3b, 0xd0, 0x76}, 8, "bs_unread_bits" },
-    { 0x03e5f0UL, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83}, 8, "bs_read_u32" },
-    { 0x09e670UL, {0x48, 0x89, 0x5c, 0x24, 0x18, 0x57, 0x48, 0x83}, 8, "bs_read_u64" },
-    { 0x3a6a80UL, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83}, 8, "netid_get_obj" },
-    { 0x3903f0UL, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74}, 8, "conn_set_constr" },
-    { 0x38e760UL, {0x48, 0x89, 0x5c, 0x24, 0x18, 0x48, 0x89, 0x54}, 8, "rm3_ref_internal" },
-    { 0x38fa70UL, {0x48, 0x89, 0x5c, 0x24, 0x18, 0x48, 0x89, 0x74}, 8, "conn_add_constr" },
-    { 0x38f980UL, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c}, 8, "conn_add_query" },
-    { 0x38ed40UL, {0x4c, 0x8b, 0xdc, 0x56, 0x41, 0x54, 0x41, 0x55}, 8, "rm3_bcast_destr" },
-    { 0x392330UL, {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c}, 8, "rm3_deref" },
-    { 0x38e9d0UL, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x55, 0x56, 0x57}, 8, "rm3_on_serialize" }
+    { C->rm3_check_flow,   {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x83}, 8, "rm3_check_flow" },
+    { C->raknet_guid_init, {0xb8, 0xff, 0xff, 0x00, 0x00, 0x66, 0x89, 0x41}, 8, "raknet_guid_init" },
+    { C->bs_init_default,  {0x33, 0xc0, 0xc7, 0x41, 0x04, 0x00, 0x08, 0x00}, 8, "bs_init_default" },
+    { C->bs_init_buf,      {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74}, 8, "bs_init_buf" },
+    { C->bs_dtor,          {0x48, 0x83, 0xec, 0x28, 0x80, 0x79, 0x18, 0x00}, 8, "bs_dtor" },
+    { C->bs_reset,         {0x33, 0xc0, 0x89, 0x01, 0x89, 0x41, 0x08, 0xc3}, 8, "bs_reset" },
+    { C->bs_read_bit,      {0x44, 0x8b, 0x49, 0x08, 0x8b, 0x01, 0x4c, 0x8b}, 8, "bs_read_bit" },
+    { C->bs_read_bits,     {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74}, 8, "bs_read_bits" },
+    { C->bs_ignore_bits,   {0x01, 0x51, 0x08, 0xc3, 0x00, 0x00, 0x00, 0x00}, 4, "bs_ignore_bits" },
+    { C->bs_ignore_bytes,  {0x8d, 0x04, 0xd5, 0x00, 0x00, 0x00, 0x00, 0x01}, 8, "bs_ignore_bytes" },
+    { C->bs_read_bs,       {0x48, 0x83, 0xec, 0x28, 0x44, 0x8b, 0x49, 0x08}, 8, "bs_read_bs" },
+    { C->bs_unread_bits,   {0x8b, 0x51, 0x08, 0x8b, 0x01, 0x3b, 0xd0, 0x76}, 8, "bs_unread_bits" },
+    { C->bs_read_u32,      {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83}, 8, "bs_read_u32" },
+    { C->bs_read_u64,      {0x48, 0x89, 0x5c, 0x24, 0x18, 0x57, 0x48, 0x83}, 8, "bs_read_u64" },
+    { C->netid_get_obj,    {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83}, 8, "netid_get_obj" },
+    { C->conn_set_constr,  {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74}, 8, "conn_set_constr" },
+    { C->rm3_ref_internal, {0x48, 0x89, 0x5c, 0x24, 0x18, 0x48, 0x89, 0x54}, 8, "rm3_ref_internal" },
+    { C->conn_add_constr,  {0x48, 0x89, 0x5c, 0x24, 0x18, 0x48, 0x89, 0x74}, 8, "conn_add_constr" },
+    { C->conn_add_query,   {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c}, 8, "conn_add_query" },
+    { C->rm3_bcast_destr,  {0x4c, 0x8b, 0xdc, 0x56, 0x41, 0x54, 0x41, 0x55}, 8, "rm3_bcast_destr" },
+    { C->rm3_deref,        {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c}, 8, "rm3_deref" },
+    { C->rm3_on_serialize, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x55, 0x56, 0x57}, 8, "rm3_on_serialize" }
   };
 
   size_t i;
@@ -1432,16 +1417,16 @@ static int sj_install_opt3_net_pacing(int *out_phys_defer)
   *out_phys_defer = 0;
 
   /* Verify all 4 hook sites and all 22 helper RVAs BEFORE patching anything. */
-  if (!sj_opt_verify_bytes(0x393ad0UL, sig_on_frame, sizeof(sig_on_frame), "RM3::OnFramePacket") ||
-      !sj_opt_verify_bytes(0x392220UL, sig_rm3_dtor, sizeof(sig_rm3_dtor), "RM3::dtor") ||
-      !sj_opt_verify_vtable_slot(0x540680UL, 0xb8 / 8, 0x39cbd0UL, "RakPeer::Receive") ||
-      !sj_opt_verify_vtable_slot(0x4f4ad0UL, 0x38 / 8, 0x240350UL, "cNetworkRM::OnClosedConn")) {
+  if (!sj_opt_verify_bytes(C->rm3_on_frame_packet, sig_on_frame, sizeof(sig_on_frame), "RM3::OnFramePacket") ||
+      !sj_opt_verify_bytes(C->rm3_dtor, C->sig_rm3_dtor, sizeof(C->sig_rm3_dtor), "RM3::dtor") ||
+      !sj_opt_verify_vtable_slot(C->vtbl_rakpeer, 0xb8 / 8, C->rakpeer_receive, "RakPeer::Receive") ||
+      !sj_opt_verify_vtable_slot(C->vtbl_netrm, 0x38 / 8, C->netrm_on_closed_conn, "cNetworkRM::OnClosedConn")) {
     return 0;
   }
   for (i = 0; i < sizeof(helpers) / sizeof(helpers[0]); i++) {
     /* Unified engine Opt 31 already verified & detoured rm3_bcast_destr / rm3_deref
        before sj_dst_opt_win64_install runs; skip redundant raw-prologue check. */
-    if ((helpers[i].rva == 0x38ed40UL || helpers[i].rva == 0x392330UL) &&
+    if ((helpers[i].rva == C->rm3_bcast_destr || helpers[i].rva == C->rm3_deref) &&
         sj_dst_opt_win64_server_rm3_deref_hooks_active()) {
       continue;
     }
@@ -1449,52 +1434,52 @@ static int sj_install_opt3_net_pacing(int *out_phys_defer)
       return 0;
   }
 
-  g_rm3_check_flow        = (rm3_check_flow_fn)(g_opt_exe_base + 0x38d990UL);
-  g_raknet_guid_init      = (raknet_guid_init_fn)(g_opt_exe_base + 0x38acb0UL);
-  g_bs_init_default       = (bs_init_default_fn)(g_opt_exe_base + 0x38c3b0UL);
-  g_bs_init_buf           = (bs_init_buf_fn)(g_opt_exe_base + 0x38c450UL);
-  g_bs_dtor               = (bs_dtor_fn)(g_opt_exe_base + 0x38c510UL);
-  g_bs_reset              = (bs_reset_fn)(g_opt_exe_base + 0x38c540UL);
-  g_bs_read_bit           = (bs_read_bit_fn)(g_opt_exe_base + 0x38c570UL);
-  g_bs_read_bits          = (bs_read_bits_fn)(g_opt_exe_base + 0x38c630UL);
-  g_bs_ignore_bits        = (bs_ignore_bits_fn)(g_opt_exe_base + 0x38ccc0UL);
-  g_bs_ignore_bytes       = (bs_ignore_bytes_fn)(g_opt_exe_base + 0x38ccd0UL);
-  g_bs_read_bs            = (bs_read_bs_fn)(g_opt_exe_base + 0x38cfa0UL);
-  g_bs_unread_bits        = (bs_unread_bits_fn)(g_opt_exe_base + 0x03e100UL);
-  g_bs_read_u32           = (bs_read_u32_fn)(g_opt_exe_base + 0x03e5f0UL);
-  g_bs_read_u64           = (bs_read_u64_fn)(g_opt_exe_base + 0x09e670UL);
-  g_netid_get_obj         = (netid_get_obj_fn)(g_opt_exe_base + 0x3a6a80UL);
-  g_conn_set_constr       = (conn_set_constr_fn)(g_opt_exe_base + 0x3903f0UL);
-  g_rm3_ref_internal      = (rm3_ref_internal_fn)(g_opt_exe_base + 0x38e760UL);
-  g_conn_add_constr       = (conn_add_constr_fn)(g_opt_exe_base + 0x38fa70UL);
-  g_conn_add_query        = (conn_add_query_fn)(g_opt_exe_base + 0x38f980UL);
-  g_rm3_bcast_destr       = (rm3_bcast_destr_fn)(g_opt_exe_base + 0x38ed40UL);
-  g_rm3_deref             = (rm3_deref_fn)(g_opt_exe_base + 0x392330UL);
-  g_rm3_on_serialize      = (rm3_on_serialize_fn)(g_opt_exe_base + 0x38e9d0UL);
-  g_destruct_min_bits_ptr = (uint32_t *)(g_opt_exe_base + 0x5f8f30UL);
+  g_rm3_check_flow        = (rm3_check_flow_fn)(g_opt_exe_base + C->rm3_check_flow);
+  g_raknet_guid_init      = (raknet_guid_init_fn)(g_opt_exe_base + C->raknet_guid_init);
+  g_bs_init_default       = (bs_init_default_fn)(g_opt_exe_base + C->bs_init_default);
+  g_bs_init_buf           = (bs_init_buf_fn)(g_opt_exe_base + C->bs_init_buf);
+  g_bs_dtor               = (bs_dtor_fn)(g_opt_exe_base + C->bs_dtor);
+  g_bs_reset              = (bs_reset_fn)(g_opt_exe_base + C->bs_reset);
+  g_bs_read_bit           = (bs_read_bit_fn)(g_opt_exe_base + C->bs_read_bit);
+  g_bs_read_bits          = (bs_read_bits_fn)(g_opt_exe_base + C->bs_read_bits);
+  g_bs_ignore_bits        = (bs_ignore_bits_fn)(g_opt_exe_base + C->bs_ignore_bits);
+  g_bs_ignore_bytes       = (bs_ignore_bytes_fn)(g_opt_exe_base + C->bs_ignore_bytes);
+  g_bs_read_bs            = (bs_read_bs_fn)(g_opt_exe_base + C->bs_read_bs);
+  g_bs_unread_bits        = (bs_unread_bits_fn)(g_opt_exe_base + C->bs_unread_bits);
+  g_bs_read_u32           = (bs_read_u32_fn)(g_opt_exe_base + C->bs_read_u32);
+  g_bs_read_u64           = (bs_read_u64_fn)(g_opt_exe_base + C->bs_read_u64);
+  g_netid_get_obj         = (netid_get_obj_fn)(g_opt_exe_base + C->netid_get_obj);
+  g_conn_set_constr       = (conn_set_constr_fn)(g_opt_exe_base + C->conn_set_constr);
+  g_rm3_ref_internal      = (rm3_ref_internal_fn)(g_opt_exe_base + C->rm3_ref_internal);
+  g_conn_add_constr       = (conn_add_constr_fn)(g_opt_exe_base + C->conn_add_constr);
+  g_conn_add_query        = (conn_add_query_fn)(g_opt_exe_base + C->conn_add_query);
+  g_rm3_bcast_destr       = (rm3_bcast_destr_fn)(g_opt_exe_base + C->rm3_bcast_destr);
+  g_rm3_deref             = (rm3_deref_fn)(g_opt_exe_base + C->rm3_deref);
+  g_rm3_on_serialize      = (rm3_on_serialize_fn)(g_opt_exe_base + C->rm3_on_serialize);
+  g_destruct_min_bits_ptr = (uint32_t *)(g_opt_exe_base + C->destruct_min_bits);
 
-  if (!sj_opt_install_detour(0x393ad0UL, sig_on_frame, sizeof(sig_on_frame), 5,
+  if (!sj_opt_install_detour(C->rm3_on_frame_packet, sig_on_frame, sizeof(sig_on_frame), 5,
                              (uintptr_t)sj_on_frame_packet_hook, &o_frame,
                              "RM3::OnFramePacket")) {
     return 0;
   }
   g_orig_on_frame_packet = (rm3_on_frame_packet_fn)o_frame;
 
-  if (!sj_opt_install_detour(0x392220UL, sig_rm3_dtor, sizeof(sig_rm3_dtor), 6,
+  if (!sj_opt_install_detour(C->rm3_dtor, C->sig_rm3_dtor, sizeof(C->sig_rm3_dtor), 6,
                              (uintptr_t)sj_rm3_dtor_hook, &o_dtor,
                              "RM3::dtor")) {
     return 0;
   }
   g_orig_rm3_dtor = (rm3_dtor_fn)o_dtor;
 
-  if (!sj_opt_patch_vtable_slot(0x540680UL, 0xb8 / 8, 0x39cbd0UL,
+  if (!sj_opt_patch_vtable_slot(C->vtbl_rakpeer, 0xb8 / 8, C->rakpeer_receive,
                                 (uintptr_t)sj_rakpeer_receive_hook, &o_recv,
                                 "RakPeer::Receive")) {
     return 0;
   }
   g_orig_rakpeer_receive = (rakpeer_receive_fn)o_recv;
 
-  if (!sj_opt_patch_vtable_slot(0x4f4ad0UL, 0x38 / 8, 0x240350UL,
+  if (!sj_opt_patch_vtable_slot(C->vtbl_netrm, 0x38 / 8, C->netrm_on_closed_conn,
                                 (uintptr_t)sj_on_closed_conn_hook, &o_closed,
                                 "cNetworkRM::OnClosedConn")) {
     return 0;
@@ -1507,20 +1492,20 @@ static int sj_install_opt3_net_pacing(int *out_phys_defer)
      (0,0,0) during multi-frame PHASE_CONSTRUCT don't stack in Bullet before
      PHASE_SERIALIZE positions them. Cleanup hooks (~PhysicsComponent inlines
      RemoveRigidBody!) are installed BEFORE AddRigidBody. */
-  if (sj_opt_verify_bytes(0x0a4e90UL, sig_phys_add, sizeof(sig_phys_add), "Physics::AddRigidBody") &&
-      sj_opt_verify_bytes(0x0a4f00UL, sig_phys_remove, sizeof(sig_phys_remove), "Physics::RemoveRigidBody") &&
-      sj_opt_verify_bytes(0x0a53a0UL, sig_phys_dtor, sizeof(sig_phys_dtor), "Physics::~PhysicsComponent") &&
-      sj_opt_verify_bytes(0x3dcb40UL, sig_bt_set_com, sizeof(sig_bt_set_com), "btRigidBody::setComXform")) {
-    g_bt_set_com_xform = (bt_set_com_xform_fn)(g_opt_exe_base + 0x3dcb40UL);
-    if (sj_opt_install_detour(0x0a4f00UL, sig_phys_remove, sizeof(sig_phys_remove), 6,
+  if (sj_opt_verify_bytes(C->phys_add_body, C->sig_phys_add, sizeof(C->sig_phys_add), "Physics::AddRigidBody") &&
+      sj_opt_verify_bytes(C->phys_remove_body, C->sig_phys_remove, sizeof(C->sig_phys_remove), "Physics::RemoveRigidBody") &&
+      sj_opt_verify_bytes(C->phys_dtor, C->sig_phys_dtor, sizeof(C->sig_phys_dtor), "Physics::~PhysicsComponent") &&
+      sj_opt_verify_bytes(C->bt_set_com_xform, sig_bt_set_com, sizeof(sig_bt_set_com), "btRigidBody::setComXform")) {
+    g_bt_set_com_xform = (bt_set_com_xform_fn)(g_opt_exe_base + C->bt_set_com_xform);
+    if (sj_opt_install_detour(C->phys_remove_body, C->sig_phys_remove, sizeof(C->sig_phys_remove), 6,
                               (uintptr_t)sj_phys_remove_rigid_body_hook, &o_phys_rem,
                               "Physics::RemoveRigidBody")) {
       g_orig_phys_remove_body = (phys_rigid_body_fn)o_phys_rem;
-      if (sj_opt_install_detour(0x0a53a0UL, sig_phys_dtor, sizeof(sig_phys_dtor), 6,
+      if (sj_opt_install_detour(C->phys_dtor, C->sig_phys_dtor, sizeof(C->sig_phys_dtor), 6,
                                 (uintptr_t)sj_phys_dtor_hook, &o_phys_dtor,
                                 "Physics::~PhysicsComponent")) {
         g_orig_phys_dtor = (phys_dtor_fn)o_phys_dtor;
-        if (sj_opt_install_detour(0x0a4e90UL, sig_phys_add, sizeof(sig_phys_add), 6,
+        if (sj_opt_install_detour(C->phys_add_body, C->sig_phys_add, sizeof(C->sig_phys_add), 6,
                                   (uintptr_t)sj_phys_add_rigid_body_hook, &o_phys_add,
                                   "Physics::AddRigidBody")) {
           g_orig_phys_add_body = (phys_rigid_body_fn)o_phys_add;

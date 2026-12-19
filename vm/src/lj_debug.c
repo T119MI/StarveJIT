@@ -64,7 +64,7 @@ void LJ_FASTCALL sj_tailcall_record(lua_State *L, TValue *base)
   sj_tailcall_record_n(L, base, 1);
 }
 
-static int32_t sj_tailcall_count(lua_State *L, cTValue *frame)
+int32_t sj_tailcall_count(lua_State *L, cTValue *frame)
 {
   int32_t slot, i;
   if (L->sj_tc_len == 0) return 0;
@@ -466,6 +466,16 @@ const char *lj_debug_uvname(GCproto *pt, uint32_t idx)
   return (const char *)p;
 }
 
+#ifdef STARVEJIT
+/* Lua 5.1 exposes zero upvalues on these C builtins; hide LuaJIT's internal
+** fast-function state while keeping pairs/ipairs/newproxy and user closures. */
+static LJ_AINLINE int sj_hide_builtin_uvs(const GCfunc *fn)
+{
+  return fn->c.ffid == FF_type || fn->c.ffid == FF_math_random ||
+         fn->c.ffid == FF_math_randomseed;
+}
+#endif
+
 /* Get name and value of upvalue. */
 const char *lj_debug_uvnamev(cTValue *o, uint32_t idx, TValue **tvp, GCobj **op)
 {
@@ -480,6 +490,10 @@ const char *lj_debug_uvnamev(cTValue *o, uint32_t idx, TValue **tvp, GCobj **op)
 	return lj_debug_uvname(pt, idx);
       }
     } else {
+#ifdef STARVEJIT
+      if (sj_hide_builtin_uvs(fn))
+	return NULL;
+#endif
       if (idx < fn->c.nupvalues) {
 	*tvp = &fn->c.upvalue[idx];
 	*op = obj2gco(fn);
@@ -1015,6 +1029,10 @@ int lj_debug_getinfo(lua_State *L, const char *what, lj_Debug *ar, int ext)
       ar->currentline = frame ? debug_frameline(L, fn, nextframe) : -1;
     } else if (*what == 'u') {
       ar->nups = fn->c.nupvalues;
+#ifdef STARVEJIT
+      if (sj_hide_builtin_uvs(fn))
+        ar->nups = 0;
+#endif
       if (ext) {
 	if (isluafunc(fn)
 #ifdef STARVEJIT

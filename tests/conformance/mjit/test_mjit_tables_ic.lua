@@ -338,7 +338,7 @@ do
   end
   assert(live_setter_calls == 100)
 
-  -- Coroutine yield inside a property setter MUST NOT corrupt `old` (cframe_canyield check)!
+  -- A setter sees the old and new values before Lua 5.1 rejects its yield.
   local co_old_seen, co_v_seen = nil, nil
   local co_obj = setmetatable({ _ = {
     yp = { 100, function(self, v, old)
@@ -355,9 +355,9 @@ do
   end
   local co = coroutine.create(function() return set_in_co(co_obj, 250) end)
   local ok1, yv = coroutine.resume(co)
-  assert(ok1 and yv == "YIELDED" and co_old_seen == 100 and co_v_seen == 250)
-  local ok2, rv = coroutine.resume(co)
-  assert(ok2 and rv == 250 and co_obj.yp == 250)
+  assert(not ok1 and yv == "attempt to yield across metamethod/C-call boundary")
+  assert(co_old_seen == 100 and co_v_seen == 250)
+  assert(coroutine.status(co) == "dead" and co_obj.yp == 250)
 
   -- Live _G.getmetatable / _G.rawget / mt.__metatable mutation after hot Tier-1/Tier-2!
   local orig_getmt = getmetatable

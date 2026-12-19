@@ -186,42 +186,39 @@ do
     assert(ok4 and final == ((100 + 200 + 300) + 1) * 2)
   end
 
-  -- Yield inside pcall inside Tier-1!
-  local function co_pcall_fn(x)
-    local ok, r = pcall(function(a)
-      local b = coroutine.yield(a + 1)
-      return b * 3
-    end, x)
-    assert(ok)
-    return r + 5
-  end
-  for run = 1, 10 do
-    local co = coroutine.create(co_pcall_fn)
-    local ok1, v1 = coroutine.resume(co, 7)
-    assert(ok1 and v1 == 8)
-    local ok2, v2 = coroutine.resume(co, 10)
-    assert(ok2 and v2 == 35)
-  end
-
-  -- Yield inside __index metamethod called from Tier-1!
-  local yield_mt = {
-    __index = function(t, k)
-      local v = coroutine.yield("mm:" .. k)
-      return v
-    end
+  -- In DST, protected calls, generic iterators and metamethods cross
+  -- non-yieldable C boundaries even when the VM implements them directly.
+  local boundary = "attempt to yield across metamethod/C-call boundary"
+  local function pause() return coroutine.yield("paused") end
+  local mt = { __add = pause, __index = pause, __newindex = pause,
+               __tostring = pause, __call = pause }
+  local obj = setmetatable({}, mt)
+  local cases = {
+    function() return obj.alpha end,
+    function() obj.beta = 1 end,
+    function() return obj + 1 end,
+    function() return tostring(obj) end,
+    function() for v in pause do return v end end,
+    function() return table.foreach({1}, pause) end,
+    function() return table.foreachi({1}, pause) end,
+    function() return string.gsub("x", "x", pause) end,
   }
-  local function co_mm_get(obj)
-    return obj.alpha + obj.beta
-  end
-  for run = 1, 10 do
-    local obj = setmetatable({}, yield_mt)
-    local co = coroutine.create(co_mm_get)
-    local ok1, k1 = coroutine.resume(co, obj)
-    assert(ok1 and k1 == "mm:alpha")
-    local ok2, k2 = coroutine.resume(co, 11)
-    assert(ok2 and k2 == "mm:beta")
-    local ok3, res = coroutine.resume(co, 31)
-    assert(ok3 and res == 42)
+  for run = 1, 100 do
+    for _, f in ipairs(cases) do
+      local co = coroutine.create(f)
+      local ok, msg = coroutine.resume(co)
+      assert(not ok and msg == boundary and coroutine.status(co) == "dead")
+    end
+    for _, protect in ipairs({pcall, xpcall}) do
+      local co = coroutine.create(function() return protect(pause, tostring) end)
+      local resumed, ok, msg = coroutine.resume(co)
+      assert(resumed and not ok and msg == boundary and coroutine.status(co) == "dead")
+    end
+    local co = coroutine.create(function() return obj() end)
+    local ok, value = coroutine.resume(co)
+    assert(ok and value == "paused")
+    ok, value = coroutine.resume(co, 42)
+    assert(ok and value == 42)
   end
 end
 

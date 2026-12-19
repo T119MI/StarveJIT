@@ -440,7 +440,7 @@ SJ_OPT_API int sj_netcomp_comp_is_clean_r19(const uint8_t *comp, uintptr_t pie_b
   if (v_rva == DST_OFF_VTBL_COMP_ANIMSTATE)
     return (*(const uint32_t *)(comp + 0xa0) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_PHYSICS)
-    return (*(const uint16_t *)(comp + 0xb4) == 0u) ? 1 : 0;
+    return (*(const uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_MINIMAP)
     return (comp[0x3a] == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_LIGHT)
@@ -456,15 +456,16 @@ SJ_OPT_API int sj_netcomp_comp_is_clean_r19(const uint8_t *comp, uintptr_t pie_b
 
 SJ_OPT_API int sj_netcomp_comp_is_clean_r20(const uint8_t *comp, uintptr_t pie_base);
 
+static inline uint8_t sj_ent_pending_flags(const uint8_t *e);
+
 SJ_OPT_API int sj_netcomp_entity_is_clean_r19(const uint8_t *ent, uintptr_t pie_base)
 {
   void *const *cbeg;
   void *const *cend;
   if (!ent)
     return 0;
-  /* Exact match to sj_ent_serialize_hook (Opt 10) for fullSync == 0:
-     e[0x168] (tags dirty) == 0 and (e[0x1a9] & 0xfe) (NetVars/entity dirty) == 0. */
-  if (ent[0x168] != 0u || (ent[0x1a9] & 0xfeu) != 0u)
+  /* Match the incremental entity serializer, including the armed NetVar bit. */
+  if (ent[0x168] != 0u || (sj_ent_pending_flags(ent) & 0xfeu) != 0u)
     return 0;
   cbeg = *(void *const *const *)(ent + 0xd0);
   cend = *(void *const *const *)(ent + 0xd8);
@@ -879,7 +880,7 @@ SJ_OPT_API int sj_netcomp_comp_postser_is_noop_r20(const uint8_t *comp, uintptr_
             *(const uint32_t *)(comp + 0x90) == 2u) ? 1 : 0;
   }
   if (v_rva == DST_OFF_VTBL_COMP_PHYSICS)
-    return (*(const uint16_t *)(comp + 0xb4) == 0u) ? 1 : 0;
+    return (*(const uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_SOUNDEMITTER)
     return (comp[0x83] == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_DYNSHADOW)
@@ -999,7 +1000,7 @@ static inline int sj_dir_setpos_check_leaf_safe_impl(const uint8_t *tr,
     }
   }
   if (phys) {
-    const uint8_t *body = *(const uint8_t *const *)(phys + 0x78);
+    const uint8_t *body = *(const uint8_t *const *)(phys + SJ_PHYS_LIN_OFF_BODY);
     if (body && *(void *const *)(body + 0xc0) != NULL) {
       in_bullet = 1;
       want_act = sj_phys_should_be_active(phys);
@@ -1055,7 +1056,7 @@ static inline int sj_dir_setrot_check_leaf_safe_impl(const uint8_t *tr)
   phys = *(const uint8_t *const *)(tr + 0x28);
   has_phys = (phys != NULL) ? 1 : 0;
   if (phys) {
-    const uint8_t *waker = *(const uint8_t *const *)(phys + 0x20);
+    const uint8_t *waker = *(const uint8_t *const *)(phys + SJ_PHYS_LIN_OFF_WAKER);
     vel_safe = sj_phys_vel_is_leaf_safe_decide(waker != NULL,
                                                (waker && waker[0x68] != 0u) ? 1 : 0);
   } else {

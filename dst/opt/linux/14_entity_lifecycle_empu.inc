@@ -892,7 +892,11 @@ static void sj_comp_remove_from_awake_tramp(void)
     "movdqu %%xmm5, 0x50(%%rsp)\n\t"
     "movdqu %%xmm6, 0x60(%%rsp)\n\t"
     "movdqu %%xmm7, 0x70(%%rsp)\n\t"
+#ifdef SJ_DST_VARIANT
+    "call " SJ_VARIANT_STR(sj_comp_remove_from_awake_hook) "\n\t"
+#else
     "call sj_comp_remove_from_awake_hook\n\t"
+#endif
     "movdqu 0x00(%%rsp), %%xmm0\n\t"
     "movdqu 0x10(%%rsp), %%xmm1\n\t"
     "movdqu 0x20(%%rsp), %%xmm2\n\t"
@@ -1214,7 +1218,7 @@ static void sj_pd_remove_from_sh(uint8_t *sh, void *key,
     }
     if (cell < cell_end) {
       if (g_opt_empu_emwu_r30 || g_opt_phys_empu_r18 || g_opt_empu_v6) {
-        (void)sj_sh_cell_swap_erase(*(void ***)(cell + 0x08),
+        (void)sj_sh_cell_erase(*(void ***)(cell + 0x08),
                                     (void ***)(cell + 0x10), key);
       } else {
         void **p = *(void ***)(cell + 0x08);
@@ -2218,8 +2222,12 @@ static int install_opt_empu_v7(void)
   static const uint8_t r_pd_loop2_jmp[2] = { 0xeb, 0x2b }; /* jmp 0x1b9e74 */
   /* 70B-2: Both binary _ZdlPv call sites for entity SpatialHash (em+0x1b0) RB-nodes:
      0x1b43d8 inside _Rb_tree::_M_erase (0x1b43b0) and 0x1b9c94 inside stock Phase D. */
-  static const uint8_t p_sh_del_erase[5]  = { 0xe8, 0x33, 0xfd, 0x16, 0x00 };
-  static const uint8_t p_sh_del_phased[5] = { 0xe8, 0x77, 0xa4, 0x16, 0x00 };
+  static const uint8_t p_sh_del_erase[5]  = {
+    0xe8, SJ_REL32_BYTES(DST_OFF_OP_DELETE, DST_OFF_SH_ENT_RBTREE_ERASE_DEL + 5UL)
+  };
+  static const uint8_t p_sh_del_phased[5] = {
+    0xe8, SJ_REL32_BYTES(DST_OFF_OP_DELETE, DST_OFF_SH_ENT_PHASED_DEL + 5UL)
+  };
   int ok = 0;
 
   if (opt_patch_code_bytes(DST_OFF_EM_PHASE_D_LOOP2_SITE, p_pd_loop2,

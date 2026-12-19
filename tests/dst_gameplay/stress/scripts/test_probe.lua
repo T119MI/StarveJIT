@@ -16,7 +16,9 @@ local ball = {
 local spawn = function() return ball end
 Prefabs,Ents,WallUpdatingEnts = {snowball={fn=spawn}},{ball},{}
 function GetTick() return 1 end
-dofile(SCRIPT_DIR .. "probe.lua")
+APP_VERSION = 768736
+local runtime = dofile(SCRIPT_DIR .. "probe.lua")
+assert(runtime.build == "768736")
 dofile(SCRIPT_DIR .. "visible.lua")
 local p = _sj_measure
 local cmp = next(next(WallUpdatingEnts).wallupdatecomponents)

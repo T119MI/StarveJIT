@@ -1,9 +1,6 @@
 /*
 ** Standalone host C unit tests for StarveJIT Linux Server Engine Optimizations
 ** Round 8 (Opts 33-36):
-**   - Opt 33: Heavy-frame adaptive OnEntityWake deferral (`sj_wake_fifo_on_wake_ex`)
-**             & WallUpdate drain frame-cap with no-starvation guarantee
-**             (`sj_wake_drain_should_stop`)
 **   - Opt 34A: ReplicaManager OrderedList O(N) memmove/compaction/merge-dedup/bsearch
 **              kernels (`sj_ol_remove_at_index_raw`, `sj_ol_compact_keep_mask`,
 **              `sj_ol_merge_sorted_dedup`, `sj_ol_find_ptr`)
@@ -32,118 +29,6 @@ static uint32_t xorshift32(void)
   x ^= x << 5;
   g_rng = x;
   return x;
-}
-
-/* =========================================================================
-** Test 1: Opt 33 — Heavy-Frame Adaptive OnEntityWake Deferral & Drain Cap
-** ========================================================================= */
-static void test_opt33_wake_heavy_defer(void)
-{
-  SjWakeFifo q;
-  int sim_dummy = 0;
-  uint32_t g, popped;
-  const uint64_t heavy_ns = (uint64_t)SJ_WAKE_HEAVY_MS_DEFAULT * 1000000ULL;
-  const uint64_t drain_cap = 3000000ULL;
-  const uint64_t frame_cap = (uint64_t)SJ_WAKE_DRAIN_CAP_MS_DEFAULT * 1000000ULL;
-
-  assert(SJ_WAKE_HEAVY_MS_DEFAULT == 12);
-  assert(SJ_WAKE_DRAIN_CAP_MS_DEFAULT == 20);
-
-  sj_wake_fifo_init(&q, SJ_WAKE_BUDGET_DEFAULT);
-  sj_wake_fifo_on_frame_begin(&q, &sim_dummy);
-
-  /* 1. Light frame (< 12ms): first 40 wake synchronously (rc == 0), 41..50 deferred (rc == 1). */
-  for (g = 1; g <= 40; g++) {
-    int rc = sj_wake_fifo_on_wake_ex(&q, &sim_dummy, g, 1, 0,
-                                     5000000ULL, heavy_ns);
-    assert(rc == 0);
-    assert(!sj_wake_fifo_contains(&q, g));
-  }
-  assert(q.wakes_this_frame == 40);
-  for (g = 41; g <= 50; g++) {
-    int rc = sj_wake_fifo_on_wake_ex(&q, &sim_dummy, g, 1, 0,
-                                     5000000ULL, heavy_ns);
-    assert(rc == 1);
-    assert(sj_wake_fifo_contains(&q, g));
-  }
-
-  /* 2. Heavy frame (>= 12ms, e.g., SpawnPrefab Frame 0 at 52ms):
-     even with wakes_this_frame == 0, ALL non-exempt entities defer immediately (rc == 1)! */
-  sj_wake_fifo_clear(&q);
-  sj_wake_fifo_on_frame_begin(&q, &sim_dummy);
-  assert(q.wakes_this_frame == 0);
-  for (g = 100; g < 160; g++) {
-    int rc = sj_wake_fifo_on_wake_ex(&q, &sim_dummy, g, 1, 0,
-                                     52000000ULL, heavy_ns);
-    assert(rc == 1);
-    assert(sj_wake_fifo_contains(&q, g));
-  }
-  assert(q.wakes_this_frame == 0);
-
-  /* Boundary check: exact threshold (12,000,000 ns) defers (1); 11,999,999 ns wakes (0). */
-  assert(sj_wake_fifo_on_wake_ex(&q, &sim_dummy, 200, 1, 0,
-                                 heavy_ns, heavy_ns) == 1);
-  assert(sj_wake_fifo_contains(&q, 200));
-  assert(sj_wake_fifo_on_wake_ex(&q, &sim_dummy, 201, 1, 0,
-                                 heavy_ns - 1ULL, heavy_ns) == 0);
-  assert(!sj_wake_fifo_contains(&q, 201));
-
-  /* 3. Exempt entity (player / world / FX) STILL wakes immediately (rc == 0) on heavy frame,
-     AND cancels any stale queued entry for the same GUID. */
-  assert(sj_wake_fifo_contains(&q, 105));
-  assert(sj_wake_fifo_on_wake_ex(&q, &sim_dummy, 105, 1, 1,
-                                 80000000ULL, heavy_ns) == 0);
-  assert(!sj_wake_fifo_contains(&q, 105));
-
-  /* 4. Non-playing sim (load/save/shutdown) wakes immediately (rc == 0) even on heavy frame. */
-  assert(sj_wake_fifo_contains(&q, 106));
-  assert(sj_wake_fifo_on_wake_ex(&q, &sim_dummy, 106, 0, 0,
-                                 80000000ULL, heavy_ns) == 0);
-  assert(!sj_wake_fifo_contains(&q, 106));
-
-  /* 5. heavy_defer_ns == 0 disables heavy deferral (falls back to normal budget, rc == 0). */
-  sj_wake_fifo_clear(&q);
-  sj_wake_fifo_on_frame_begin(&q, &sim_dummy);
-  assert(sj_wake_fifo_on_wake_ex(&q, &sim_dummy, 300, 1, 0,
-                                 99000000ULL, 0ULL) == 0);
-  assert(q.wakes_this_frame == 1);
-
-  /* 6. Verify FIFO ordering of heavy-deferred wakes after drain. */
-  sj_wake_fifo_clear(&q);
-  sj_wake_fifo_on_frame_begin(&q, &sim_dummy);
-  for (g = 1; g <= 10; g++)
-    assert(sj_wake_fifo_on_wake_ex(&q, &sim_dummy, g, 1, 0,
-                                   25000000ULL, heavy_ns) == 1);
-  for (g = 1; g <= 10; g++) {
-    assert(sj_wake_fifo_pop(&q, &popped) == 1);
-    assert(popped == g);
-  }
-  assert(sj_wake_fifo_pop(&q, &popped) == 0);
-
-  /* 7. Drain frame-cap & anti-starvation guarantee (`sj_wake_drain_should_stop`). */
-  /* drained == 0: MUST NEVER stop, even when both caps are hugely exceeded! */
-  assert(sj_wake_drain_should_stop(0, 50000000ULL, drain_cap,
-                                   100000000ULL, frame_cap) == 0);
-  assert(sj_wake_drain_should_stop(0, drain_cap, drain_cap,
-                                   frame_cap, frame_cap) == 0);
-
-  /* drained >= 1: stops when drain_elapsed_ns >= drain_cap OR frame_elapsed_ns >= frame_cap. */
-  assert(sj_wake_drain_should_stop(1, drain_cap - 1ULL, drain_cap,
-                                   frame_cap - 1ULL, frame_cap) == 0);
-  assert(sj_wake_drain_should_stop(1, drain_cap, drain_cap,
-                                   5000000ULL, frame_cap) == 1);
-  assert(sj_wake_drain_should_stop(1, 500000ULL, drain_cap,
-                                   frame_cap, frame_cap) == 1);
-  assert(sj_wake_drain_should_stop(10, 500000ULL, drain_cap,
-                                   frame_cap + 1000ULL, frame_cap) == 1);
-  /* frame_cap_ns == 0 disables frame cap (only drain_cap applies). */
-  assert(sj_wake_drain_should_stop(1, 500000ULL, drain_cap,
-                                   90000000ULL, 0ULL) == 0);
-  assert(sj_wake_drain_should_stop(1, drain_cap, drain_cap,
-                                   90000000ULL, 0ULL) == 1);
-
-  sj_wake_fifo_free(&q);
-  printf("  [PASS] Opt 33: heavy-frame adaptive OnEntityWake deferral & drain cap\n");
 }
 
 /* =========================================================================
@@ -406,7 +291,6 @@ static void test_opt35_anim_pack_rgba(void)
 int main(void)
 {
   printf("Running StarveJIT Linux DST Engine Opts Round 8 unit tests...\n");
-  test_opt33_wake_heavy_defer();
   test_opt34a_ordered_list_kernels();
   test_opt34c_ushort_vec_diff();
   test_opt35_anim_pack_rgba();

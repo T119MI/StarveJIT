@@ -111,6 +111,8 @@ local KEEP_PREFABS = {
     cave_network = true,
     shard_network = true,
     player_classified = true,
+    -- Deerclops starts a two-second fade on removal. The aura removes itself.
+    deerclops_aura_circle_fx = true,
 }
 
 local CLEAR_EXCLUDE_TAGS = { "player", "INLIMBO", "CLASSIFIED" }
@@ -375,11 +377,11 @@ local function find_arena_origin()
     error("harness: could not locate passable arena origin", 0)
 end
 
-local function is_attached_to(ent, target)
-    if ent == nil or target == nil then return false end
+local function is_attached_to_player(ent, live_player)
     local cur = ent
     for _ = 1, 8 do
-        if cur == target then return true end
+        -- Equipment on temporary scene players also owns attached effects.
+        if cur == live_player or cur:HasTag("player") then return true end
         local p = (cur.entity ~= nil and cur.entity.GetParent ~= nil) and cur.entity:GetParent() or nil
         if p == nil then return false end
         cur = p
@@ -407,7 +409,7 @@ local function clear_area_at(x, z, r, live_player, preexisting)
             -- scene ends. Removing its FX here breaks its later KillFX.
             and not (ent.components and ent.components.firefx)
             and ent.prefab ~= "firefx_light" -- removed with the owning FireFX
-            and not is_attached_to(ent, live_player)
+            and not is_attached_to_player(ent, live_player)
             and (preexisting == nil or not preexisting[ent])
         then
             pcall(function() ent:Remove() end)
@@ -914,10 +916,11 @@ local function build_context(scene_rec)
         if inst == nil then
             error("ctx.spawn_at: SpawnPrefab returned nil for '" .. prefab .. "'", 2)
         end
-        teleport_entity(inst, x or 0, y or 0, z or 0)
+        -- Moving to an empty area can put the boss to sleep and despawn it.
         if inst.entity ~= nil and inst.entity.SetCanSleep ~= nil then
             inst.entity:SetCanSleep(false)
         end
+        teleport_entity(inst, x or 0, y or 0, z or 0)
         scene_rec.spawned_count = scene_rec.spawned_count + 1
         return ctx.track(inst)
     end

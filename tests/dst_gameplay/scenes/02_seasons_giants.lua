@@ -130,7 +130,39 @@ local function prep_player(p, invincible)
     end
 end
 
-local function restore_world(ctx)
+local function snapshot_moose_nests()
+    local snap = {}
+    local Ents = G("Ents")
+    if type(Ents) ~= "table" then return snap end
+    for _, ent in pairs(Ents) do
+        if ent ~= nil and ent:IsValid() and ent.prefab == "moose_nesting_ground" then
+            local timer = ent.components ~= nil and ent.components.timer or nil
+            snap[ent] = {
+                moose_incoming = ent.mooseIncoming,
+                had_timer = (timer ~= nil and timer:TimerExists("CallMoose")) or false,
+            }
+        end
+    end
+    return snap
+end
+
+local function restore_moose_nests(snap)
+    -- Revert only "CallMoose" timers and mooseIncoming flags newly armed by
+    -- this scene's synthetic ms_setseason("spring"); preserve any timer or
+    -- incoming state that predated the scene.
+    if type(snap) ~= "table" then return end
+    for ent, prev in pairs(snap) do
+        if ent ~= nil and ent:IsValid() then
+            ent.mooseIncoming = prev.moose_incoming
+            local timer = ent.components ~= nil and ent.components.timer or nil
+            if timer ~= nil and not prev.had_timer and timer:TimerExists("CallMoose") then
+                timer:StopTimer("CallMoose")
+            end
+        end
+    end
+end
+
+local function restore_world(ctx, nest_snap)
     local TheWorld = G("TheWorld")
     if TheWorld ~= nil then
         TheWorld:PushEvent("ms_setprecipitationmode", "dynamic")
@@ -139,6 +171,7 @@ local function restore_world(ctx)
         TheWorld:PushEvent("ms_setphase", "day")
         TheWorld:PushEvent("ms_setmoonphase", { moonphase = "new", iswaxing = true })
     end
+    restore_moose_nests(nest_snap)
     ctx.step(2)
     if TheWorld ~= nil and TheWorld.components ~= nil and TheWorld.components.ambientlighting ~= nil then
         TheWorld.components.ambientlighting:LongUpdate(10)
@@ -168,8 +201,9 @@ local scene_seasons_weather = {
         local Vector3 = G("Vector3")
         local EQUIPSLOTS = G("EQUIPSLOTS")
         local ax, az = ctx.arena_origin()
+        local nest_snap = snapshot_moose_nests()
         ctx.clear_area(ax, az, 35)
-        restore_world(ctx)
+        restore_world(ctx, nest_snap)
 
         local p = ctx.player()
         set_pos(p, ax, az)
@@ -180,6 +214,9 @@ local scene_seasons_weather = {
         for i = 1, #seasons do
             local s = seasons[i]
             TheWorld:PushEvent("ms_setseason", s)
+            if s == "spring" then
+                restore_moose_nests(nest_snap)
+            end
             ctx.step(3)
             ctx.assert_eq(TheWorld.state.season, s, "world season should transition to " .. s)
         end
@@ -270,6 +307,7 @@ local scene_seasons_weather = {
 
         -- 6. Rain, moisture accumulation & umbrella waterproofness
         TheWorld:PushEvent("ms_setseason", "spring")
+        restore_moose_nests(nest_snap)
         TheWorld:PushEvent("ms_setphase", "day")
         TheWorld:PushEvent("ms_setprecipitationmode", "dynamic")
         ctx.step(3)
@@ -364,7 +402,7 @@ local scene_seasons_weather = {
         p.components.temperature:SetTemperature(25)
         p.components.moisture:SetMoistureLevel(0)
         p.components.health:SetPercent(1)
-        restore_world(ctx)
+        restore_world(ctx, nest_snap)
         ctx.assert_eq(TheWorld.state.season, "autumn", "world restored to autumn")
         ctx.assert_eq(TheWorld.state.phase, "day", "world restored to day")
         ctx.assert(not TheWorld.state.israining, "precipitation restored off")
@@ -704,9 +742,11 @@ local scene_spring_moose_moslings = {
         local TheWorld = G("TheWorld")
         local EQUIPSLOTS = G("EQUIPSLOTS")
         local ax, az = ctx.arena_origin()
+        local nest_snap = snapshot_moose_nests()
         ctx.clear_area(ax, az, 40)
 
         TheWorld:PushEvent("ms_setseason", "spring")
+        restore_moose_nests(nest_snap)
         ctx.step(3)
 
         local p = ctx.player()
@@ -788,7 +828,7 @@ local scene_spring_moose_moslings = {
 
         prep_player(p, false)
         ctx.clear_area(ax, az, 42)
-        restore_world(ctx)
+        restore_world(ctx, nest_snap)
     end,
 }
 

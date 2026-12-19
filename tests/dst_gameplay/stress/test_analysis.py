@@ -1,5 +1,6 @@
 """Offline checks for the acceptance metrics. Run with python3 test_analysis.py."""
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -69,7 +70,7 @@ class AnalysisTest(unittest.TestCase):
                     self.assertIn("capture did not complete", audit(path)["exclusions"])
                     raise RuntimeError("primary")
             self.assertEqual(json.loads((path / "capture.json").read_text()), {
-                "workload": 1060, "state": "failed", "version": 2, "error": "RuntimeError",
+                "workload": 1060, "state": "failed", "version": 3, "fixed_population": False, "error": "RuntimeError",
                 "cleanup_error": "ConnectionError",
             })
             self.assertEqual(audit(path)["exclusions"], ["capture did not complete"])
@@ -100,6 +101,40 @@ class AnalysisTest(unittest.TestCase):
                 state.update(eyeturrets_latest_cooldown=time, catapults_latest_cooldown=time)
                 save(stage, state)
             self.assertEqual(audit(path)["exclusions"], [])
+            # Comparing the same entities also requires matching game builds
+            # and retirement rules, including across the two ends of a pair.
+            with tempfile.TemporaryDirectory() as group:
+                runtime = dict(build="768736", mods=[], jit=True, vm="StarveJIT 1.2.8")
+                save("c-runtime", runtime)
+                save("s-runtime", runtime)
+                save("native-log-errors", 0)
+                config = dict(version=3, workload=1504, state="complete", fixed_population=True)
+                save("capture", config)
+                runs = [path] + [shutil.copytree(path, Path(group) / str(i)) for i in range(5)]
+                compare_sustained.validate(runs)
+                stock = dict(runtime, vm="Lua 5.1", jit=False)
+                for folder in runs[:3]:
+                    for side in "sc":
+                        (folder / (side + "-runtime.json")).write_text(json.dumps(stock))
+                compare_sustained.validate(runs, stock_before=True)
+                with self.assertRaisesRegex(ValueError, "JIT settings differ"):
+                    compare_sustained.validate(runs)
+                save("s-runtime", runtime)
+                with self.assertRaisesRegex(ValueError, "expected stock"):
+                    compare_sustained.validate(runs, stock_before=True)
+                save("s-runtime", dict(stock, mods=["local_mod"]))
+                with self.assertRaisesRegex(ValueError, "mods differ"):
+                    compare_sustained.validate(runs, stock_before=True)
+                for folder in runs[:3]:
+                    for side in "sc":
+                        (folder / (side + "-runtime.json")).write_text(json.dumps(runtime))
+                save("s-runtime", dict(runtime, build="768513"))
+                with self.assertRaisesRegex(ValueError, "different DST builds"):
+                    compare_sustained.validate(runs)
+                save("s-runtime", runtime)
+                save("capture", dict(config, fixed_population=False))
+                with self.assertRaisesRegex(ValueError, "different population settings"):
+                    compare_sustained.validate(runs)
             save("loss", dict(watched=150, removals=[]))
             self.assertEqual(audit(path)["exclusions"], ["diagnostic instrumentation enabled"])
             save("end", dict(state, alive=1503, missing=["butterfly"]))
@@ -184,6 +219,9 @@ class AnalysisTest(unittest.TestCase):
     def test_exact_boundary(self):
         data = stats([29.999999, 30.0, 30.000001])
         self.assertEqual(data["overruns"], 2)
+        for samples in ([], [0, float("nan")], [float("inf")], [-0.1]):
+            with self.subTest(samples=samples), self.assertRaises(ValueError):
+                stats(samples)
 
     def test_travel_concentration(self):
         # Four changes covering equal distances, then one large step.

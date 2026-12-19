@@ -46,6 +46,16 @@
 
 #define LJLIB_MODULE_jit
 
+/* The explicit StarveJIT tooling entry point keeps stripped LuaQ dumps
+** available without changing the Lua 5.1 string.dump calling convention. */
+LJLIB_CF(jit_dump)
+{
+  TValue *mode = L->base+1;
+  int strip = mode < L->top && (tvisstr(mode) ?
+              strchr(strVdata(mode), 's') != NULL : tvistruecond(mode));
+  return sj_lib_dump(L, strip);
+}
+
 static int setjitmode(lua_State *L, int mode)
 {
   int idx = 0;
@@ -821,7 +831,7 @@ LUALIB_API int luaopen_jit(lua_State *L)
   lua_pushliteral(L, LJ_ARCH_NAME);
   lua_pushinteger(L, LUAJIT_VERSION_NUM);  /* Deprecated. */
 #ifdef STARVEJIT
-  lua_pushliteral(L, "StarveJIT 1.2.7");
+  lua_pushliteral(L, "StarveJIT 1.2.8");
 #else
   lua_pushliteral(L, LUAJIT_VERSION);
 #endif

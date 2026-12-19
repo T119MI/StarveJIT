@@ -417,7 +417,8 @@ static void callhook(lua_State *L, int event, BCLine line)
     ar.event = event;
     ar.currentline = line;
     /* Top frame, nextframe = NULL. */
-    ar.i_ci = (int)((L->base-1) - tvref(L->stack));
+    ar.i_ci = event == LUA_HOOKTAILRET ? SJ_TAILCALL_CI :
+              (int)((L->base-1) - tvref(L->stack));
     lj_state_checkstack(L, 1+LUA_MINSTACK);
 #if LJ_HASPROFILE && !LJ_PROFILE_SIGPROF
     lj_profile_hook_enter(g);
@@ -445,10 +446,17 @@ static BCReg cur_topslot(GCproto *pt, const BCIns *pc, uint32_t nres)
     ins = pc[bc_j(ins)];
   switch (bc_op(ins)) {
   case BC_CALLM: case BC_CALLMT: return bc_a(ins) + bc_c(ins) + nres-1+1+LJ_FR2;
-  case BC_RETM: return bc_a(ins) + bc_d(ins) + nres-1;
+  case BC_FR2: case BC_RETM: return bc_a(ins) + bc_d(ins) + nres-1;
   case BC_TSETM: return bc_a(ins) + nres-1;
   default: return pt->framesize;
   }
+}
+
+/* Called only on the C function return hook path. */
+int sj_dispatch_creturn(lua_State *L, int nresults)
+{
+  if (nresults >= 0) callhook(L, LUA_HOOKRET, -1);
+  return nresults;
 }
 
 /* Instruction dispatch. Used by instr/line/return hooks or when recording. */
@@ -510,8 +518,13 @@ void LJ_FASTCALL lj_dispatch_ins(lua_State *L, const BCIns *pc)
       L->top = L->base + slots;  /* Fix top again. */
     }
   }
-  if ((g->hookmask & LUA_MASKRET) && bc_isret(bc_op(pc[-1])))
+  if ((g->hookmask & LUA_MASKRET) && bc_isret(bc_op(pc[-1]))) {
+    cTValue *f = L->base-1;
+    int32_t tails = sj_tailcall_count(L, frame_isvarg(f) ? frame_prevd(f) : f);
     callhook(L, LUA_HOOKRET, -1);
+    while (tails-- > 0 && (g->hookmask & LUA_MASKRET))
+      callhook(L, LUA_HOOKTAILRET, -1);
+  }
 #ifdef STARVEJIT
   if (pt->firstline == ~(BCLine)0 && bc_isret(bc_op(pc[-1]))) {
     /* Restore nearest enclosing Lua caller PC so line hooks don't fire a

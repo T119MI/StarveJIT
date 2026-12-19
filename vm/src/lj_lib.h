@@ -31,6 +31,7 @@
 #define FFH_TAILCALL	(-1)
 
 LJ_FUNC TValue *lj_lib_checkany(lua_State *L, int narg);
+LJ_FUNC int sj_lib_dump(lua_State *L, int strip);
 LJ_FUNC GCstr *lj_lib_checkstr(lua_State *L, int narg);
 LJ_FUNC GCstr *lj_lib_optstr(lua_State *L, int narg);
 #if LJ_DUALNUM

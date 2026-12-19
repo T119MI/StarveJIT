@@ -187,6 +187,8 @@ typedef struct FuncState {
   BCReg nactvar;		/* Number of active local variables. */
   BCReg nkn, nkgc;		/* Number of lua_Number/GCobj constants */
 #ifdef STARVEJIT
+  BCReg call_holes;          /* Reserved LuaJIT frame links, not 5.1 slots. */
+  BCReg list_slots;          /* 5.1 SETLIST values our TSETB code already stored. */
   uint32_t nkext;		/* Number of extended constants (>65,535). */
   uint32_t nkpinned;		/* Count of constants pinned to low 16-bit k. */
   uint32_t capkpinned;
@@ -716,6 +718,12 @@ static void jmp_patch(FuncState *fs, BCPos list, BCPos target)
 static void bcreg_bump(FuncState *fs, BCReg n)
 {
   BCReg sz = fs->freereg + n;
+#ifdef STARVEJIT
+  /* PUC rejects a source function as soon as MAXSTACK (250) is reached.
+  ** This limit is distinct from the legal 250-slot binary chunk format. */
+  if (sz + fs->list_slots >= 250u + fs->call_holes)
+    err_syntax(fs->ls, LJ_ERR_XSLOTS);
+#endif
   if (sz > fs->framesize) {
 #ifdef STARVEJIT
     if (sz > LJ_MAX_SLOTS)
@@ -1059,12 +1067,12 @@ static void bcemit_store(FuncState *fs, ExpDesc *var, ExpDesc *e)
 }
 
 /* Emit method lookup expression. */
-static void bcemit_method(FuncState *fs, ExpDesc *e, ExpDesc *key)
+static void bcemit_method(FuncState *fs, ExpDesc *e, ExpDesc *key, BCReg fr2)
 {
-  BCReg idx, func, fr2, obj = expr_toanyreg(fs, e);
+  BCReg idx, func, obj = expr_toanyreg(fs, e);
   expr_free(fs, e);
   func = fs->freereg;
-  fr2 = fs->ls->fr2;
+  fs->call_holes += fr2;
   bcemit_AD(fs, BC_MOV, func+1+fr2, obj);  /* Copy object to 1st argument. */
   lj_assertFS(expr_isstrk(key), "bad usage");
 #ifdef STARVEJIT
@@ -1932,7 +1940,7 @@ static int sj_slot_unused_after(FuncState *fs, uint8_t slot,
 	op == BC_CALLT || op == BC_CALLMT ||
 	op == BC_ITERC || op == BC_ITERN ||
 	op == BC_FORI || op == BC_FORL || op == BC_ITERL ||
-	op == BC_TSETM) {
+	op == BC_FR2 || op == BC_TSETM) {
       if (slot >= ra) return 0;
       continue;
     }
@@ -2455,7 +2463,7 @@ static int sj_is_safe_island_pos(const BCIns *bc, uint32_t n, uint32_t p)
       (prev_op == BC_CALL && bc_b(bc[p - 1u]) == 0) ||
       (prev_op == BC_VARG && bc_b(bc[p - 1u]) == 0))
     return 0;
-  if (cur_op == BC_RETM || cur_op == BC_TSETM ||
+  if (cur_op == BC_FR2 || cur_op == BC_RETM || cur_op == BC_TSETM ||
       cur_op == BC_CALLM || cur_op == BC_CALLMT ||
       cur_op == BC_ITERL || cur_op == BC_IITERL || cur_op == BC_JITERL ||
       cur_op == BC_FORL || cur_op == BC_IFORL || cur_op == BC_JFORL ||
@@ -3179,6 +3187,7 @@ static void fs_init(LexState *ls, FuncState *fs)
   fs->nkgc = 0;
   fs->nkn = 0;
 #ifdef STARVEJIT
+  fs->call_holes = fs->list_slots = 0;
   fs->nkext = 0;
   fs->nkpinned = 0;
   fs->capkpinned = 0;
@@ -3296,6 +3305,7 @@ static void expr_table(LexState *ls, ExpDesc *e)
   uint32_t nhash = 0;  /* Number of hash entries. */
   BCReg freg = fs->freereg;
 #ifdef STARVEJIT
+  BCReg outer_list = fs->list_slots;
   BCReg orig_treg = freg;
   BCReg treg = freg;
   int has_ireg = 0;
@@ -3310,6 +3320,8 @@ static void expr_table(LexState *ls, ExpDesc *e)
     ExpDesc key, val;
 #ifdef STARVEJIT
     int use_ireg = 0;
+    int islist = 0;
+    fs->list_slots = outer_list + (narr - 1) % 50;
     last_use_ireg = 0;
 #endif
     vcall = 0;
@@ -3357,6 +3369,7 @@ static void expr_table(LexState *ls, ExpDesc *e)
 	setintV(&key.u.nval, (int)narr);
       }
       narr++;
+      islist = 1;
       needarr = vcall = 1;
 #ifdef STARVEJIT
       last_use_ireg = use_ireg;
@@ -3391,6 +3404,13 @@ static void expr_table(LexState *ls, ExpDesc *e)
 #ifndef STARVEJIT
     nonconst:
 #endif
+      if (islist && freg + fs->list_slots + 1 >= 250u + fs->call_holes) {
+        /* PUC checks the pending list value on the next field or after
+        ** the closing brace. Match its diagnostic token as well. */
+        if (ls->tok == ',' || ls->tok == ';') lj_lex_next(ls);
+        lex_opt(ls, '}');
+        err_syntax(ls, LJ_ERR_XSLOTS);
+      }
       if (val.k != VCALL) {
 	expr_toanyreg(fs, &val);
 	vcall = 0;
@@ -3408,6 +3428,7 @@ static void expr_table(LexState *ls, ExpDesc *e)
     fs->freereg = freg;
     if (!lex_opt(ls, ',') && !lex_opt(ls, ';')) break;
   }
+  fs->list_slots = outer_list;
   lex_match(ls, '}', '{', line);
   if (vcall) {
     BCInsLine *ilp = &fs->bcbase[fs->pc-1];
@@ -3461,7 +3482,7 @@ static void expr_table(LexState *ls, ExpDesc *e)
     }
     narr = na ? (na + 1) : 0;
     if (narr > 0x7ff) narr = 0x7ff;
-    setbc_d(ip, narr|(hsize2hbits(nh)<<11));
+    setbc_d(ip, narr|((nh == 1 ? SJ_TNEW_SINGLE : hsize2hbits(nh))<<11));
 #else
     if (!needarr) narr = 0;
     else if (narr < 3) narr = 3;
@@ -3611,8 +3632,35 @@ static BCReg expr_list(LexState *ls, ExpDesc *v)
   return n;
 }
 
+/* At the source limit an enclosing native frame link can also put
+** temporaries out of reach of string.dump's 250-slot target. Remove that
+** link from this argument expression only, before emitting the call.
+** Locals all precede the link, so child upvalue indices do not move. */
+static LJ_NOINLINE void compact_args(FuncState *fs, BCPos start, BCReg hole)
+{
+  BCPos pc;
+  for (pc = start; pc < fs->pc; pc++) {
+    BCIns *ip = &fs->bcbase[pc].ins;
+    BCOp op = bc_op(*ip);
+    BCMode ma = bcmode_a(op), mb = bcmode_b(op), mc = bcmode_c(op);
+    if (ma >= BCMdst && ma <= BCMrbase && bc_a(*ip) > hole && bc_a(*ip) != NO_REG)
+      setbc_a(ip, bc_a(*ip)-1);
+    if (mb == BCMnone) {
+      if ((mc == BCMvar || mc == BCMrbase) && bc_d(*ip) > hole)
+        setbc_d(ip, bc_d(*ip)-1);
+    } else {
+      if ((mb == BCMvar || mb == BCMrbase) && bc_b(*ip) > hole)
+        setbc_b(ip, bc_b(*ip)-1);
+      if ((mc == BCMvar || mc == BCMrbase) && bc_c(*ip) > hole)
+        setbc_c(ip, bc_c(*ip)-1);
+    }
+  }
+  fs->freereg--;
+  fs->framesize--;
+}
+
 /* Parse function argument list. */
-static void parse_args(LexState *ls, ExpDesc *e)
+static void parse_args(LexState *ls, ExpDesc *e, BCReg fr2, BCPos start)
 {
   FuncState *fs = ls->fs;
   ExpDesc args;
@@ -3645,13 +3693,31 @@ static void parse_args(LexState *ls, ExpDesc *e)
   }
   lj_assertFS(e->k == VNONRELOC, "bad expr type %d", e->k);
   base = e->u.s.info;  /* Base register for call. */
-  if (args.k == VCALL) {
-    ins = BCINS_ABC(BC_CALLM, base, 2, args.u.s.aux - base - 1 - ls->fr2);
-  } else {
-    if (args.k != VVOID)
-      expr_tonextreg(fs, &args);
-    ins = BCINS_ABC(BC_CALL, base, 2, fs->freereg - base - ls->fr2);
+  if (args.k != VCALL && args.k != VVOID)
+    expr_tonextreg(fs, &args);
+  fs->call_holes -= fr2;
+  if (LJ_UNLIKELY(fr2 && fs->framesize > 250u + fs->call_holes)) {
+    compact_args(fs, start, base+1);
+    if (args.k == VCALL) args.u.s.aux--;
+    fr2 = 0;
   }
+  if (args.k == VCALL) {
+    BCReg fixed = args.u.s.aux - base - 1 - fr2;
+    if (ls->fr2 && !fr2)
+      bcemit_AD(fs, BC_FR2, base+1, fixed);
+    ins = BCINS_ABC(BC_CALLM, base, 2, fixed);
+  } else {
+    if (ls->fr2 && !fr2) {
+      BCReg i;
+      /* Open the link only after all inner expressions have returned.
+      ** Fixed arguments need no dynamic shuffle or new runtime check. */
+      for (i = fs->freereg; i > base+1; i--)
+        bcemit_AD(fs, BC_MOV, i, i-1);
+    }
+    ins = BCINS_ABC(BC_CALL, base, 2, fs->freereg - base - fr2);
+  }
+  if (ls->fr2 && !fr2 && fs->freereg >= fs->framesize)
+    fs->framesize = (uint8_t)(fs->freereg+1);
   expr_init(e, VCALL, bcemit_INS(fs, ins));
   e->u.s.aux = base;
   fs->bcbase[fs->pc - 1].line = line;
@@ -3664,6 +3730,10 @@ static BCPos expr_primary_nav(LexState *ls, ExpDesc *v, int eflags)
 {
   FuncState *fs = ls->fs;
   BCPos xpc = NO_JMP;
+  /* Ordinary calls keep the native two-slot layout. Four open links leave
+  ** room for all 249 Lua slots plus a transient link at dispatch. */
+  BCReg fr2 = ls->fr2 && fs->call_holes < LJ_MAX_SLOTS - 250u;
+  BCPos start;
   /* Parse prefix expression. */
   if (ls->tok == '(') {
     BCLine line = ls->linenumber;
@@ -3704,7 +3774,8 @@ static BCPos expr_primary_nav(LexState *ls, ExpDesc *v, int eflags)
       }
       lj_lex_next(ls);  /* Skip ':'. */
       expr_str(ls, &key);
-      bcemit_method(fs, v, &key);
+      start = fs->pc;
+      bcemit_method(fs, v, &key, fr2);
       nav = 0;
       if (!(eflags & EXPR_F_NONAV) && lex_opt(ls, TK_nav)) {
 	nav = 1;
@@ -3714,9 +3785,13 @@ static BCPos expr_primary_nav(LexState *ls, ExpDesc *v, int eflags)
       goto call;
     } else if (ls->tok == '(' || ls->tok == TK_string || ls->tok == '{') {
       expr_tonextreg(fs, v);
-      if (ls->fr2) bcreg_reserve(fs, 1);
+      start = fs->pc;
+      if (fr2) {
+        fs->call_holes++;
+        bcreg_reserve(fs, 1);
+      }
     call:
-      parse_args(ls, v);
+      parse_args(ls, v, fr2, start);
       /* Keep nav VCALL if no suffix follows. */
       if (nav && !(eflags & EXPR_F_NORES) &&
 	  !(ls->tok == TK_nav || ls->tok == '[' || ls->tok == ':' ||
@@ -3808,7 +3883,7 @@ static void expr_simple(LexState *ls, ExpDesc *v, int eflags)
 /* Manage syntactic levels to avoid blowing up the stack. */
 static void synlevel_begin(LexState *ls)
 {
-  if (++ls->level >= LJ_MAX_XLEVEL)
+  if (++ls->level > LJ_MAX_XLEVEL)
     lj_lex_error(ls, 0, LJ_ERR_XLEVELS);
 }
 
@@ -4067,7 +4142,7 @@ static void parse_assignment(LexState *ls, LHSVarList *lh, BCReg nvars)
     expr_primary(ls, &vl.v, EXPR_F_NONAV);
     if (vl.v.k == VLOCAL)
       assign_hazard(ls, lh, &vl.v);
-    checklimit(ls->fs, ls->level + nvars, LJ_MAX_XLEVEL, "variable names");
+    checklimitgt(ls->fs, nvars, LJ_MAX_XLEVEL - ls->level, "variables in assignment");
     parse_assignment(ls, &vl, nvars+1);
   } else {  /* Parse RHS. */
     BCReg nexps;
@@ -4614,6 +4689,7 @@ static int parse_stmt(LexState *ls)
     return 1;  /* Must be last. */
   }
   case ';':
+    if (lj_lex_51(ls)) err_syntax(ls, LJ_ERR_XSYMBOL);
     lj_lex_next(ls);
     break;
   case TK_label:
@@ -4641,7 +4717,8 @@ static void parse_chunk(LexState *ls)
   synlevel_begin(ls);
   while (!islast && !parse_isend(ls->tok)) {
     islast = parse_stmt(ls);
-    while (ls->tok == ';') lj_lex_next(ls);
+    if (lj_lex_51(ls)) lex_opt(ls, ';');
+    else while (ls->tok == ';') lj_lex_next(ls);
     lj_assertLS(ls->fs->framesize >= ls->fs->freereg &&
 		ls->fs->freereg >= ls->fs->nactvar,
 		"bad regalloc");
@@ -4665,7 +4742,7 @@ GCproto *lj_parse(LexState *ls)
   ls->chunkslot = savestack(L, L->top);
   setstrV(L, L->top, ls->chunkname);  /* Anchor chunkname string. */
   incr_top(L);
-  ls->level = 0;
+  ls->level = G(L)->sj_nccalls;  /* Lua 5.1 shares syntax and C-call depth. */
   memset(ls->vhash, 0xff, sizeof(ls->vhash));
   fs_init(ls, &fs);
   fs.maxline = fs.minline = 0;

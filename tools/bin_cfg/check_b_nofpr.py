@@ -55,14 +55,17 @@ def scan_binary_fn_xmm_purity(
     start_rva: int,
     start_label: str,
     win64_preserve_6_15: bool = False,
+    fragments: Optional[Dict[int, str]] = None,
 ) -> Tuple[int, int, List[str], List[str]]:
     """
-    Transitively scan `start_rva` and all direct/tail callees inside `bin_img`
-    for XMM/YMM/ZMM writes.
+    Transitively scan `start_rva` (plus any PGO/LTO split symbol fragments) and
+    all direct/tail callees inside `bin_img` for XMM/YMM/ZMM writes.
     Returns (funcs_scanned, insns_scanned, violations, opaque_calls).
     """
     visited: Set[int] = set()
     queue = collections.deque([(start_rva, [start_label])])
+    if fragments:
+        queue.extend((addr, [name]) for addr, name in fragments.items())
     violations: List[str] = []
     opaque_calls: List[str] = []
     insns_total = 0
@@ -132,20 +135,24 @@ def run_check_b(
     findings: List[CheckBFinding] = []
     for fn in sorted(nofpr_wrappers.keys()):
         meths = nofpr_wrappers[fn]
-        rva = lib_img.sym_to_rva.get(fn)
-        if rva is None:
-            # Might have been cloned by GCC (e.g. `.isra.0` or `.constprop.0`)
-            alt = [s for s in lib_img.sym_to_rva if s.startswith(fn + ".")]
-            if alt:
-                rva = lib_img.sym_to_rva[alt[0]]
-        if rva is None:
+        # GCC LTO/PGO (-freorder-blocks-and-partition) can split a symbol into
+        # separate hot and `.cold` / `.lto_priv` ranges. Scan every fragment
+        # and every same-named copy compiled for another supported build.
+        variants = {
+            addr: sym
+            for sym, addresses in lib_img.sym_to_rvas.items()
+            if sym == fn or sym.startswith(fn + ".")
+            for addr in addresses
+        }
+        if not variants:
             findings.append(
                 CheckBFinding(lib_img.name, fn, meths, "MISSING_SYM", 0, 0, [], [f"Symbol {fn} not found in {lib_img.name}"])
             )
             continue
 
+        rva, label = variants.popitem()
         nf, ni, viols, opaques = scan_binary_fn_xmm_purity(
-            lib_img, rva, fn, win64_preserve_6_15=lib_img.is_pe
+            lib_img, rva, label, win64_preserve_6_15=lib_img.is_pe, fragments=variants
         )
         cross_labels: List[str] = []
         known_game_calls = wrap_engine_calls.get(fn, [])

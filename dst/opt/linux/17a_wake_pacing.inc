@@ -1,386 +1,9 @@
-/* =========================================================================
-** Opt 20C: Lua-Only OnEntityWake FIFO Burst Pacing (64/60Hz frame + exempt)
-** ========================================================================= */
-
-#ifndef STARVEJIT_OPT_UNIT_TEST
-typedef struct SjWakeFifoEntry {
-  uint32_t guid;
-  uint32_t gen;
-} SjWakeFifoEntry;
-
-typedef struct SjWakeHashSlot {
-  uint32_t key;  /* 0 = empty, 0xffffffffu = tombstone, else guid */
-  uint32_t gen;  /* active generation for this guid */
-} SjWakeHashSlot;
-
-typedef struct SjWakeFifo {
-  void *owner_sim;
-  SjWakeFifoEntry *ring;
-  uint32_t ring_cap;
-  uint32_t head;
-  uint32_t tail;
-  SjWakeHashSlot *map;
-  uint32_t map_cap;
-  uint32_t map_size;
-  uint32_t map_used;
-  uint32_t next_gen;
-  int wakes_this_frame;
-  int budget;
-  int active;
-} SjWakeFifo;
-#endif
-
-#define SJ_WAKE_KEY_EMPTY 0u
-#define SJ_WAKE_KEY_TOMB  0xffffffffu
-
+/* Opt 20C/26C. The sleeping bit is already observable here. Run the Lua
+   transition synchronously unless the live entity proves it to be a no-op.
+   Even a one-frame delay can lose a wake if the entity sleeps or despawns. */
 typedef void (*em_wall_update_fn)(void *mgr, float dt);
 static em_wall_update_fn g_orig_em_wall_update = NULL;
-static SjWakeFifo g_wake_fifo = { NULL, NULL, 0, 0, 0, NULL, 0, 0, 0, 0, 0, 24, 0 };
-static uint32_t g_wake_exempt_hashes[6];
-
-static uint32_t sj_wake_hash_u32(uint32_t x)
-{
-  x ^= x >> 16;
-  x *= 0x7feb352du;
-  x ^= x >> 15;
-  x *= 0x846ca68bu;
-  x ^= x >> 16;
-  return x;
-}
-
-static SjWakeHashSlot *sj_wake_map_find_slot(const SjWakeFifo *q, uint32_t guid)
-{
-  uint32_t mask, idx;
-  if (!q->map || q->map_cap == 0 ||
-      guid == SJ_WAKE_KEY_EMPTY || guid == SJ_WAKE_KEY_TOMB)
-    return NULL;
-  mask = q->map_cap - 1u;
-  idx = sj_wake_hash_u32(guid) & mask;
-  for (;;) {
-    SjWakeHashSlot *s = &q->map[idx];
-    if (s->key == guid)
-      return s;
-    if (s->key == SJ_WAKE_KEY_EMPTY)
-      return NULL;
-    idx = (idx + 1u) & mask;
-  }
-}
-
-static int sj_wake_map_rehash(SjWakeFifo *q, uint32_t new_cap)
-{
-  SjWakeHashSlot *nmap;
-  uint32_t mask, i;
-
-  if (new_cap < 256u) new_cap = 256u;
-  nmap = (SjWakeHashSlot *)calloc(new_cap, sizeof(SjWakeHashSlot));
-  if (!nmap) return 0;
-
-  mask = new_cap - 1u;
-  if (q->map && q->map_cap > 0) {
-    for (i = 0; i < q->map_cap; i++) {
-      uint32_t k = q->map[i].key;
-      if (k != SJ_WAKE_KEY_EMPTY && k != SJ_WAKE_KEY_TOMB) {
-        uint32_t idx = sj_wake_hash_u32(k) & mask;
-        while (nmap[idx].key != SJ_WAKE_KEY_EMPTY)
-          idx = (idx + 1u) & mask;
-        nmap[idx] = q->map[i];
-      }
-    }
-    free(q->map);
-  }
-  q->map = nmap;
-  q->map_cap = new_cap;
-  q->map_used = q->map_size;
-  return 1;
-}
-
-static int sj_wake_ring_grow_or_compact(SjWakeFifo *q)
-{
-  uint32_t new_cap = (q->ring_cap > 0) ? q->ring_cap : 256u;
-  SjWakeFifoEntry *nring;
-  uint32_t new_tail = 0;
-  uint32_t p;
-
-  /* Double capacity if live entries occupy >= half of current ring,
-     otherwise compact in-place into a same-size ring to drop cancelled entries. */
-  if (q->ring_cap == 0) {
-    new_cap = 256u;
-  } else if (q->map_size * 2u >= q->ring_cap) {
-    if (q->ring_cap > (1u << 26)) return 0;
-    new_cap = q->ring_cap * 2u;
-  }
-
-  nring = (SjWakeFifoEntry *)malloc((size_t)new_cap * sizeof(SjWakeFifoEntry));
-  if (!nring) return 0;
-
-  if (q->ring && q->ring_cap > 0) {
-    uint32_t mask = q->ring_cap - 1u;
-    for (p = q->head; p != q->tail; p++) {
-      SjWakeFifoEntry e = q->ring[p & mask];
-      SjWakeHashSlot *s = sj_wake_map_find_slot(q, e.guid);
-      if (s && s->gen == e.gen) {
-        nring[new_tail++] = e;
-      }
-    }
-    free(q->ring);
-  }
-  q->ring = nring;
-  q->ring_cap = new_cap;
-  q->head = 0;
-  q->tail = new_tail;
-  return 1;
-}
-
-SJ_OPT_API void sj_wake_fifo_init(SjWakeFifo *q, int budget)
-{
-  memset(q, 0, sizeof(*q));
-  q->budget = (budget > 0) ? budget : 24;
-  q->active = 1;
-}
-
-#ifdef STARVEJIT_OPT_UNIT_TEST
-SJ_OPT_API void sj_wake_fifo_free(SjWakeFifo *q)
-{
-  free(q->ring);
-  free(q->map);
-  memset(q, 0, sizeof(*q));
-}
-#endif
-
-SJ_OPT_API void sj_wake_fifo_clear(SjWakeFifo *q)
-{
-  q->head = 0;
-  q->tail = 0;
-  if (q->map && q->map_cap > 0 && q->map_used > 0)
-    memset(q->map, 0, (size_t)q->map_cap * sizeof(SjWakeHashSlot));
-  q->map_size = 0;
-  q->map_used = 0;
-  q->wakes_this_frame = 0;
-  q->owner_sim = NULL;
-}
-
-#ifdef STARVEJIT_OPT_UNIT_TEST
-SJ_OPT_API int sj_wake_fifo_contains(const SjWakeFifo *q, uint32_t guid)
-{
-  return (sj_wake_map_find_slot(q, guid) != NULL) ? 1 : 0;
-}
-#endif
-
-SJ_OPT_API int sj_wake_fifo_push(SjWakeFifo *q, uint32_t guid)
-{
-  uint32_t mask, idx, first_tomb = SJ_WAKE_KEY_TOMB, gen;
-
-  if (guid == SJ_WAKE_KEY_EMPTY || guid == SJ_WAKE_KEY_TOMB)
-    return 0;
-
-  /* Deduplicate: if already queued, do not push a second copy. */
-  if (sj_wake_map_find_slot(q, guid) != NULL)
-    return 1;
-
-  if (q->map_cap == 0 || (q->map_used + 1u) * 10u >= q->map_cap * 7u) {
-    uint32_t target = (q->map_cap == 0) ? 256u : q->map_cap;
-    while (target < q->map_size * 4u)
-      target *= 2u;
-    if (q->map_size * 10u >= target * 5u)
-      target *= 2u;
-    if (!sj_wake_map_rehash(q, target))
-      return 0;
-  }
-
-  if (q->ring_cap == 0 || (uint32_t)(q->tail - q->head) >= q->ring_cap) {
-    if (!sj_wake_ring_grow_or_compact(q))
-      return 0;
-  }
-
-  gen = ++q->next_gen;
-  if (gen == 0) gen = ++q->next_gen;
-
-  mask = q->map_cap - 1u;
-  idx = sj_wake_hash_u32(guid) & mask;
-  for (;;) {
-    uint32_t k = q->map[idx].key;
-    if (k == SJ_WAKE_KEY_EMPTY) {
-      if (first_tomb != SJ_WAKE_KEY_TOMB) {
-        q->map[first_tomb].key = guid;
-        q->map[first_tomb].gen = gen;
-      } else {
-        q->map[idx].key = guid;
-        q->map[idx].gen = gen;
-        q->map_used++;
-      }
-      q->map_size++;
-      break;
-    }
-    if (k == SJ_WAKE_KEY_TOMB && first_tomb == SJ_WAKE_KEY_TOMB)
-      first_tomb = idx;
-    idx = (idx + 1u) & mask;
-  }
-
-  q->ring[q->tail & (q->ring_cap - 1u)].guid = guid;
-  q->ring[q->tail & (q->ring_cap - 1u)].gen  = gen;
-  q->tail++;
-  return 1;
-}
-
-SJ_OPT_API int sj_wake_fifo_cancel(SjWakeFifo *q, uint32_t guid)
-{
-  SjWakeHashSlot *s = sj_wake_map_find_slot(q, guid);
-  if (!s)
-    return 0;
-  s->key = SJ_WAKE_KEY_TOMB;
-  s->gen = 0;
-  q->map_size--;
-  if (q->map_size == 0) {
-    q->head = 0;
-    q->tail = 0;
-    if (q->map_used > (q->map_cap >> 1)) {
-      memset(q->map, 0, (size_t)q->map_cap * sizeof(SjWakeHashSlot));
-      q->map_used = 0;
-    }
-  }
-  return 1;
-}
-
-SJ_OPT_API int sj_wake_fifo_pop(SjWakeFifo *q, uint32_t *out_guid)
-{
-  uint32_t mask;
-  if (!q->ring || q->ring_cap == 0 || q->map_size == 0)
-    return 0;
-  mask = q->ring_cap - 1u;
-  while (q->head != q->tail) {
-    SjWakeFifoEntry e = q->ring[q->head & mask];
-    SjWakeHashSlot *s;
-    q->head++;
-    s = sj_wake_map_find_slot(q, e.guid);
-    if (s && s->gen == e.gen) {
-      s->key = SJ_WAKE_KEY_TOMB;
-      s->gen = 0;
-      q->map_size--;
-      if (q->map_size == 0) {
-        q->head = 0;
-        q->tail = 0;
-        if (q->map_used > (q->map_cap >> 1)) {
-          memset(q->map, 0, (size_t)q->map_cap * sizeof(SjWakeHashSlot));
-          q->map_used = 0;
-        }
-      }
-      if (out_guid) *out_guid = e.guid;
-      return 1;
-    }
-  }
-  return 0;
-}
-
-SJ_OPT_API void sj_wake_fifo_on_frame_begin(SjWakeFifo *q, void *sim)
-{
-  if (!q->active) return;
-  if (sim != NULL && q->owner_sim != NULL && q->owner_sim != sim)
-    sj_wake_fifo_clear(q);
-  q->wakes_this_frame = 0;
-}
-
-/* Opt 33: Heavy-frame adaptive OnEntityWake deferral & drain frame-cap state */
-static uint64_t g_wake_heavy_defer_ns     = 0;
-static uint64_t g_wake_drain_frame_cap_ns = 0;
-static int      g_sim_update_clock_hooked = 0;
-
-SJ_OPT_API int sj_wake_fifo_on_wake_ex(SjWakeFifo *q, void *sim, uint32_t guid,
-                                       int sim_playing, int is_exempt,
-                                       uint64_t frame_elapsed_ns,
-                                       uint64_t heavy_defer_ns)
-{
-  if (!q->active || q->budget <= 0 || !sim)
-    return 0;
-
-  if (q->owner_sim != NULL && q->owner_sim != sim)
-    sj_wake_fifo_clear(q);
-
-  /* World-gen / loading or exempt critical tags always run synchronously. */
-  if (!sim_playing || is_exempt) {
-    if (q->map_size > 0)
-      sj_wake_fifo_cancel(q, guid);
-    return 0;
-  }
-
-  q->owner_sim = sim;
-
-  /* Opt 33: When the current frame has already spent >= heavy_defer_ns
-     (e.g., 12ms in SpawnPrefab or Snowball), set effective remaining wake
-     budget to 0 so non-exempt wakes defer cleanly to WallUpdate FIFO drain. */
-  if (heavy_defer_ns > 0 && frame_elapsed_ns >= heavy_defer_ns)
-    return sj_wake_fifo_push(q, guid);
-
-  if (q->wakes_this_frame < q->budget) {
-    if (q->map_size > 0)
-      sj_wake_fifo_cancel(q, guid);
-    q->wakes_this_frame++;
-    return 0;
-  }
-
-  /* Burst excess: queue Lua OnEntityWake(guid) for 60Hz FIFO drain. */
-  return sj_wake_fifo_push(q, guid);
-}
-
-#ifdef STARVEJIT_OPT_UNIT_TEST
-SJ_OPT_API int sj_wake_fifo_on_wake(SjWakeFifo *q, void *sim, uint32_t guid,
-                                    int sim_playing, int is_exempt)
-{
-  return sj_wake_fifo_on_wake_ex(q, sim, guid, sim_playing, is_exempt, 0ULL, 0ULL);
-}
-#endif
-
-SJ_OPT_API int sj_wake_drain_should_stop(int drained,
-                                         uint64_t drain_elapsed_ns,
-                                         uint64_t drain_cap_ns,
-                                         uint64_t frame_elapsed_ns,
-                                         uint64_t frame_cap_ns)
-{
-  /* Always guarantee >= 1 entity drained per tick so queue can never starve. */
-  if (drained <= 0)
-    return 0;
-  if (drain_cap_ns > 0 && drain_elapsed_ns >= drain_cap_ns)
-    return 1;
-  if (frame_cap_ns > 0 && frame_elapsed_ns >= frame_cap_ns)
-    return 1;
-  return 0;
-}
-
-static void sj_wake_on_em_clear(void *mgr)
-{
-  if (!mgr) return;
-  {
-    void *sim = *(void **)((uint8_t *)mgr + 0x10);
-    if (g_wake_fifo.owner_sim == NULL || g_wake_fifo.owner_sim == sim)
-      sj_wake_fifo_clear(&g_wake_fifo);
-  }
-}
-
-static void sj_wake_on_em_destroy(void *mgr)
-{
-  if (!mgr) return;
-  {
-    void *sim = *(void **)((uint8_t *)mgr + 0x10);
-    if (g_wake_fifo.owner_sim == NULL || g_wake_fifo.owner_sim == sim)
-      sj_wake_fifo_clear(&g_wake_fifo);
-  }
-}
-
-static int sj_ent_has_wake_exempt_tag(const uint8_t *ent)
-{
-  /* cEntity::mTags is at ent + 0x120; arr = mTags + 0x30 (0x150), n = mTags + 0x40 (0x160). */
-  const uint8_t *tagset = ent + 0x120;
-  uint32_t n = *(const uint32_t *)(tagset + 0x40);
-  const uint32_t *arr;
-  int i;
-  if (n == 0) return 0;
-  arr = *(const uint32_t *const *)(tagset + 0x30);
-  if (!arr) return 0;
-  for (i = 0; i < 6; i++) {
-    if (sj_tagset_has_tag_u32(arr, n, g_wake_exempt_hashes[i]))
-      return 1;
-  }
-  return 0;
-}
+static int g_sim_update_clock_hooked = 0;
 
 #if defined(STARVEJIT_OPT_UNIT_TEST) || defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
 SJ_OPT_API int sj_entity_sleep_skip_decide(int stock_ok, int has_any_field,
@@ -1086,8 +709,6 @@ static int sj_on_entity_sleep_intercept(void *ent)
   if (!e)
     return 0;
   guid = *(const uint32_t *)(e + 0x08);
-  if (g_wake_fifo.active && g_wake_fifo.map_size > 0)
-    sj_wake_fifo_cancel(&g_wake_fifo, guid);
 
 #if defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
   if (g_opt_spawn_entity_v2 && g_opt_event_wake_skip) {
@@ -1446,202 +1067,33 @@ SJ_OPT_API int sj_opt_ut_try_skip_on_entity_mode(const uint8_t *sim, uint32_t gu
 
 static int sj_on_entity_wake_intercept(void *ent)
 {
-  const uint8_t *e = (const uint8_t *)ent;
-  uint8_t *sim;
-  uint8_t *sim_state;
-  uint32_t guid;
-  int sim_playing, is_exempt;
-  uint64_t frame_elapsed_ns = 0;
-  int checked_sim_exempt = 0;
-  uint64_t ew_t0 = __builtin_expect(g_opt_profile_cpp && g_prof_empu.active, 0) ? sj_prof_now_ns() : 0;
-
-  if (__builtin_expect(ew_t0 != 0, 0)) g_prof_empu.ew_calls++;
-  if (!e)
-    return 0;
-
-  guid = *(const uint32_t *)(e + 0x08);
-  sim  = *(uint8_t **)(e + 0xc8);
-  if (!sim)
-    return 0;
-
-  /* Opt 46A: On heavy frames (>g_wake_heavy_defer_ns), check exempt tags in pure C
-     and defer non-exempt entities BEFORE running the 11-field Lua probe! */
-#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_JIT_FRAME_BUDGET)
-  if (g_opt_flush_fast && g_wake_fifo.active &&
-      g_wake_heavy_defer_ns > 0 && g_sim_update_clock_hooked) {
-    sim_state = *(uint8_t **)(sim + 0xe0);
-    sim_playing = (sim_state != NULL && *(const int *)(sim_state + 0x38) == 0);
-    is_exempt = sj_ent_has_wake_exempt_tag(e);
-    checked_sim_exempt = 1;
-    if (sim_playing && !is_exempt) {
-      SjFlushWakeBatch *b = g_flush_wake_batch;
-      if (b && b->heavy_frame_hit) {
-        frame_elapsed_ns = g_wake_heavy_defer_ns;
-      } else {
-        lua_State *L = *(lua_State **)(sim + 0xd8);
-        if (L)
-          frame_elapsed_ns = starvejit_frame_elapsed_ns(L);
-        if (b && frame_elapsed_ns >= g_wake_heavy_defer_ns)
-          b->heavy_frame_hit = 1;
-      }
-      if (sj_wake_should_predefer_heavy(1, sim_playing, is_exempt,
-                                        frame_elapsed_ns,
-                                        g_wake_heavy_defer_ns)) {
-        int drc = sj_wake_fifo_on_wake_ex(&g_wake_fifo, sim, guid, sim_playing,
-                                          is_exempt, frame_elapsed_ns,
-                                          g_wake_heavy_defer_ns);
-        if (!drc) {
-          g_ew_es_lua_ran_seq++;
-          sj_flush_batch_invalidate_lua();
-          g_flush_wake_batch = NULL;
-        }
-        if (__builtin_expect(ew_t0 != 0, 0)) {
-          g_prof_empu.ns_ew_skip += sj_prof_now_ns() - ew_t0;
-          if (drc) g_prof_empu.ew_predefer++; else g_prof_empu.ew_lua++;
-        }
-        return drc;
-      }
-    }
-  }
-#endif
-
+  uint64_t t0 = __builtin_expect(g_opt_profile_cpp && g_prof_empu.active, 0)
+                  ? sj_prof_now_ns() : 0;
+  int skip = 0;
 #if defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
-  /* Opt 26C: Skip mathematically proven no-op OnEntityWake BEFORE exempt-tag
-     check or wake budget consumption (skips 580+ inventoryitem_classified). */
-  if (g_opt_event_wake_skip && sj_try_skip_on_entity_wake(sim, guid)) {
-    if (g_wake_fifo.active && g_wake_fifo.map_size > 0)
-      sj_wake_fifo_cancel(&g_wake_fifo, guid);
-    if (__builtin_expect(ew_t0 != 0, 0)) {
-      g_prof_empu.ns_ew_skip += sj_prof_now_ns() - ew_t0;
-      g_prof_empu.ew_skip++;
-    }
-    return 1;
+  if (g_opt_event_wake_skip && ent) {
+    const uint8_t *e = (const uint8_t *)ent;
+    const uint8_t *sim = *(const uint8_t *const *)(e + 0xc8);
+    if (sim)
+      skip = sj_try_skip_on_entity_wake(sim, *(const uint32_t *)(e + 0x08));
   }
+#else
+  (void)ent;
 #endif
-
-  if (!g_wake_fifo.active) {
 #if defined(STARVEJIT_HAS_TABLE_HELPERS)
+  if (!skip) {
     g_ew_es_lua_ran_seq++;
     sj_flush_batch_invalidate_lua();
     g_flush_wake_batch = NULL;
-#endif
-    if (__builtin_expect(ew_t0 != 0, 0)) {
-      g_prof_empu.ns_ew_skip += sj_prof_now_ns() - ew_t0;
-      g_prof_empu.ew_lua++;
-    }
-    return 0;
   }
-
-  if (!checked_sim_exempt) {
-    sim_state = *(uint8_t **)(sim + 0xe0);
-    sim_playing = (sim_state != NULL && *(const int *)(sim_state + 0x38) == 0);
-    is_exempt = sj_ent_has_wake_exempt_tag(e);
-#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_JIT_FRAME_BUDGET)
-    if (g_wake_heavy_defer_ns > 0 && g_sim_update_clock_hooked &&
-        sim_playing && !is_exempt) {
-      lua_State *L = *(lua_State **)(sim + 0xd8);
-      if (L)
-        frame_elapsed_ns = starvejit_frame_elapsed_ns(L);
-    }
 #endif
+  if (__builtin_expect(t0 != 0, 0)) {
+    g_prof_empu.ew_calls++;
+    g_prof_empu.ns_ew_skip += sj_prof_now_ns() - t0;
+    if (skip) g_prof_empu.ew_skip++; else g_prof_empu.ew_lua++;
   }
-
-  {
-    int defer = sj_wake_fifo_on_wake_ex(&g_wake_fifo, sim, guid, sim_playing,
-                                        is_exempt, frame_elapsed_ns,
-                                        g_wake_heavy_defer_ns);
-#if defined(STARVEJIT_HAS_TABLE_HELPERS)
-    if (!defer) {
-      g_ew_es_lua_ran_seq++;
-      sj_flush_batch_invalidate_lua();
-      g_flush_wake_batch = NULL;
-    }
-#endif
-    if (__builtin_expect(ew_t0 != 0, 0)) {
-      g_prof_empu.ns_ew_skip += sj_prof_now_ns() - ew_t0;
-      if (defer) g_prof_empu.ew_defer++; else g_prof_empu.ew_lua++;
-    }
-    return defer;
-  }
+  return skip;
 }
-
-#ifndef STARVEJIT_OPT_UNIT_TEST
-static uint64_t sj_monotonic_ns(void)
-{
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
-}
-
-static void sj_wake_fifo_drain_live(void *mgr, uint8_t *sim)
-{
-  typedef void (*sim_call_lua_fn)(void *sim, int nargs, int nres);
-  uint64_t start_ns = sj_monotonic_ns();
-  const uint64_t max_ns = 3000000ULL; /* 3 ms soft drain-loop guard */
-  int drained = 0;
-
-  while (g_wake_fifo.active &&
-         g_wake_fifo.owner_sim == sim &&
-         g_wake_fifo.map_size > 0 &&
-         g_wake_fifo.wakes_this_frame < g_wake_fifo.budget) {
-    uint32_t guid = 0;
-    uint8_t *ent;
-    lua_State *L = *(lua_State **)(sim + 0xd8);
-
-    if (!L)
-      break;
-
-    if (drained > 0) {
-      uint64_t drain_elapsed = sj_monotonic_ns() - start_ns;
-      uint64_t frame_elapsed = 0;
-#ifdef STARVEJIT_HAS_JIT_FRAME_BUDGET
-      if (g_wake_drain_frame_cap_ns > 0 && g_sim_update_clock_hooked)
-        frame_elapsed = starvejit_frame_elapsed_ns(L);
-#endif
-      if (sj_wake_drain_should_stop(drained, drain_elapsed, max_ns,
-                                    frame_elapsed, g_wake_drain_frame_cap_ns)) {
-        g_wake_fifo.wakes_this_frame = g_wake_fifo.budget;
-        break;
-      }
-    }
-
-    if (!sj_wake_fifo_pop(&g_wake_fifo, &guid))
-      break;
-
-    ent = (uint8_t *)sj_get_entity_by_guid(mgr, guid);
-    if (!ent)
-      continue;
-    if (ent[0x1ac] != 0 || *(uint8_t **)(ent + 0xc8) != sim)
-      continue;
-
-#ifdef STARVEJIT_HAS_ENTITY_SKIP_PROBES
-    /* Opt 46A: If pre-deferred on a heavy frame, still skip no-op wakes on drain
-       so they never consume wake budget or invoke Lua. */
-    if (g_opt_flush_fast && g_opt_event_wake_skip &&
-        sj_try_skip_on_entity_wake(sim, guid))
-      continue;
-#endif
-
-    g_wake_fifo.wakes_this_frame++;
-    drained++;
-
-    {
-      SjFlushWakeBatch *saved_b = g_flush_wake_batch;
-      if (__builtin_expect(saved_b != NULL, 0)) {
-        sj_flush_batch_invalidate_lua();
-        g_flush_wake_batch = NULL;
-      }
-      lua_getfield(L, LUA_GLOBALSINDEX, "OnEntityWake");
-      lua_pushnumber(L, (lua_Number)guid);
-      ((sim_call_lua_fn)(g_opt_pie + DST_OFF_SIM_CALL_LUA))(sim, 1, 0);
-      if (__builtin_expect(saved_b != NULL, 0)) {
-        g_flush_wake_batch = saved_b;
-        sj_flush_batch_invalidate_lua();
-      }
-    }
-  }
-}
-#endif
 
 /* Opt 62C: Fast cEntityManager::Update (0x1b25b0) & WallUpdate (0x1b7300)
    skipping 30-40/42 no-op ComponentLists in O(1) + server Transform NULL-queue skip. */
@@ -1703,19 +1155,6 @@ static void sj_em_update_hook(void *mgr, float dt)
 
 static void sj_em_wall_update_hook(void *mgr, float dt)
 {
-  if (g_wake_fifo.active && mgr) {
-    uint8_t *m = (uint8_t *)mgr;
-    uint8_t *sim = *(uint8_t **)(m + 0x10);
-    sj_wake_fifo_on_frame_begin(&g_wake_fifo, sim);
-#ifndef STARVEJIT_OPT_UNIT_TEST
-    if (sim && g_wake_fifo.map_size > 0 && g_wake_fifo.owner_sim == sim) {
-      uint8_t *sim_state = *(uint8_t **)(sim + 0xe0);
-      int sim_playing = (sim_state != NULL && *(const int *)(sim_state + 0x38) == 0);
-      if (sim_playing)
-        sj_wake_fifo_drain_live(mgr, sim);
-    }
-#endif
-  }
   if (g_opt_em_update_r19 && g_em_wall_fast_ok && mgr) {
     typedef void (*comp_wupd_fn)(void *comp, float dt);
     typedef void (*batch_wupd_fn)(float dt);
@@ -1948,7 +1387,8 @@ static void sj_netcomp_post_serialize_hook(void *rep)
     if (g_opt_rm3_full_r28 &&
         sj_netcomp_postser_can_skip_clean_r28(*(const uint32_t *)(net + 0x308),
                                               *(const uint32_t *)(net + 0x1e8),
-                                              ent[0x168], ent[0x1a9])) {
+                                              ent[0x168], sj_ent_pending_flags(ent))) {
+      ent[0x1a9] = 0x02u;
       *(uint32_t *)(net + 0x308) = 0u;
       *(uint32_t *)(net + 0x1e8) = 0u;
       *(uint32_t *)(net + 0x1f0) = 0u;
@@ -1975,8 +1415,10 @@ static void sj_netcomp_post_serialize_hook(void *rep)
         }
       }
     }
-    if (ent[0x168] != 0u || ent[0x1a9] != 0u)
+    if (ent[0x168] != 0u || sj_ent_pending_flags(ent) != 0u)
       ((ent_postser_fn)(g_opt_pie + DST_OFF_ENT_POST_SERIALIZE))(ent);
+    else
+      ent[0x1a9] = 0x02u;
     if (*(uint32_t *)(net + 0x308) != 0u) {
       *(uint32_t *)(net + 0x308) = 0u;
       /* Exact inline BitStream::Reset (0x2ecde0): numberOfBitsUsed=0, readOffset=0. */
@@ -2061,7 +1503,7 @@ static int sj_netcomp_serialize_hook(void *net_ptr, void *sp_ptr)
   *(uint32_t *)(net + 0x308) = is_initial ? 1u : 2u; /* 1=initial, 2=incremental */
 
   /* 1. Entity tags & NetVars section (16-bit header). */
-  if (!is_initial && ent[0x168] == 0u && (ent[0x1a9] & 0xfeu) == 0u) {
+  if (!is_initial && ent[0x168] == 0u && (sj_ent_pending_flags(ent) & 0xfeu) == 0u) {
     pending_hdrs[n_pending++] = 0u;
   } else {
     uint32_t hdr_pos = 0u, bits_before, bits_after;

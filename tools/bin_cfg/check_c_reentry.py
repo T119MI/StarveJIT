@@ -398,12 +398,14 @@ def run_check_c(
     calls: List[EngineCallSite],
     base_lua_sinks: Dict[int, str],
     use_cli_rva: bool = False,
+    allowlist: Optional[Dict[Tuple[str, str, str], Tuple[Set[int], str]]] = None,
 ) -> List[CheckCFinding]:
     """
     Transitive Lua re-entry BFS (direct + component-vtable devirtualization) from
     every Direct-Bridge target RVA, plus per-path branch-guard offset cross-check
     against our C wrapper & guard helpers.
     """
+    active_allowlist = CHECK_C_ALLOWLIST if allowlist is None else allowlist
     all_sinks = discover_internal_lua_sinks(bin_img, base_lua_sinks)
     tier1_rvas = {rva for rva, nm in all_sinks.items() if nm in TIER1_LUA_SINKS}
     tier2_rvas = {rva for rva, nm in all_sinks.items() if nm not in TIER1_LUA_SINKS}
@@ -872,11 +874,11 @@ def run_check_c(
             akey = (bin_img.name, cs.wrapper_fn, cs.rva_name)
             if (
                 guard_audit_if_enabled in ("UNGUARDED_REENTRY", "PARTIAL_GUARD")
-                and akey in CHECK_C_ALLOWLIST
+                and akey in active_allowlist
                 and not direct_t1_paths
                 and vcall_t1_paths
             ):
-                allowed_tgts, reason = CHECK_C_ALLOWLIST[akey]
+                allowed_tgts, reason = active_allowlist[akey]
                 if all(p.branch_callee_fn in allowed_tgts for p in vcall_t1_paths):
                     guard_audit_if_enabled = "ALLOWLISTED"
                     allow_reason = reason

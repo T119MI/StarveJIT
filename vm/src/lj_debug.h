@@ -33,6 +33,7 @@ LJ_FUNC cTValue *lj_debug_frame(lua_State *L, int level, int *size);
 #define SJ_CI_OFF_MASK	((1u << SJ_CI_OFF_BITS) - 1u)
 #define SJ_CI_SIZE_MAX	((1u << (32 - SJ_CI_OFF_BITS)) - 1u)
 LJ_FUNCA void LJ_FASTCALL sj_tailcall_record(lua_State *L, TValue *base);
+LJ_FUNC int32_t sj_tailcall_count(lua_State *L, cTValue *frame);
 LJ_FUNC void sj_tailcall_record_n(lua_State *L, TValue *base, uint32_t count);
 LJ_FUNC cTValue *lj_debug_frame_ex(lua_State *L, int level, int *size, int *is_tail);
 LJ_FUNC BCLine lj_debug_frameline(lua_State *L, GCfunc *fn, cTValue *nextframe);

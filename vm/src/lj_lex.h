@@ -11,6 +11,13 @@
 #include "lj_obj.h"
 #include "lj_err.h"
 
+/* Only the isolated FFI plugin loader opts into extended LuaJIT syntax. */
+#if defined(STARVEJIT) && !LJ_52
+#define lj_lex_51(ls) (!G((ls)->L)->sj_ffi_lex_allow)
+#else
+#define lj_lex_51(ls) 0
+#endif
+
 /* Lua lexer tokens. */
 #define TKDEF(_, __) \
   _(and) _(break) _(const) _(continue) _(do) _(else) _(elseif) _(end) _(false) \
@@ -89,6 +96,7 @@ typedef struct LexState {
   int endmark;		/* Trust bytecode end marker, even if not at EOF. */
   int fr2;		/* Generate bytecode for LJ_FR2 mode. */
 #ifdef STARVEJIT
+  int sj_file;             /* File loader may consume the first # line. */
   void *sj_l51_root;	/* Active L51Proto* tree during sj_luac51_read. */
   void *sj_l51_tr;	/* Active TrCtx* chain during sj_luac51_read. */
   void *sj_wide_jmps;	/* Active SJWideJmpList* chain during lj_parse. */

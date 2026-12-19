@@ -430,7 +430,7 @@ do
     end
     -- Stripped dump directly on .luac-loaded proto (VM Bug #2 regression)
     do
-      local dumped_s = string.dump(complex_fn, true)
+      local dumped_s = starvejit.dump(complex_fn, true)
       assert(dumped_s:sub(1, 5) == "\27LuaQ")
       local f2s = assert(loadstring(dumped_s))
       debug.setupvalue(f2s, 1, 200)
@@ -455,7 +455,7 @@ do
           end
         end
       ]]))()
-      local bc_s = assert(string.dump(src_complex, true))
+      local bc_s = assert(starvejit.dump(src_complex, true))
       assert(bc_s:sub(1, 5) == "\27LuaQ")
       local f2 = assert(loadstring(bc_s))
       debug.setupvalue(f2, 1, 200)
@@ -470,7 +470,7 @@ do
         if flag then return _G.__sj_em_add(_G.__sj_em_pair()) end
         return up_secret + 23
       end
-      local bc_s = assert(string.dump(strip_cl_fn, true))
+      local bc_s = assert(starvejit.dump(strip_cl_fn, true))
       assert(bc_s:sub(1, 5) == "\27LuaQ")
       local f2 = assert(loadstring(bc_s))
       debug.setupvalue(f2, 1, 200)
@@ -1328,11 +1328,11 @@ local function test_hostile_luac_and_extreme_shapes()
     end
     local fn12 = assert(loadstring(table.concat(dsrc, "\n")))
     assert(fn12() == 78)
-    assert(assert(loadstring(string.dump(fn12, true)))() == 78)
+    assert(assert(loadstring(starvejit.dump(fn12, true)))() == 78)
 
     -- Empty function + stripped debug info round-trip
     local empty_fn = function() end
-    local empty_bc = string.dump(empty_fn, true)
+    local empty_bc = starvejit.dump(empty_fn, true)
     assert(empty_bc:sub(1, 5) == "\27LuaQ")
     assert(assert(loadstring(empty_bc))() == nil)
   end

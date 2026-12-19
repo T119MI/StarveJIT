@@ -29,66 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../inject/dbghelp_proxy.h"
 #include "sj_dst_oracle_trace.h"
-
-/* --- Lazy-forwarding proxy for real system32\dbghelp.dll ----------------- */
-
-void *g_dbghelp_procs[SJ_DBGHELP_NUM_EXPORTS] = { 0 };
-static HMODULE volatile g_real_dbghelp = NULL;
-static HMODULE g_self_module = NULL;
-
-void *sj_resolve_dbghelp(uint32_t idx)
-{
-  HMODULE mod;
-  FARPROC fn;
-
-  if (idx >= SJ_DBGHELP_NUM_EXPORTS)
-    return NULL;
-
-  mod = (HMODULE)g_real_dbghelp;
-  if (!mod) {
-    char sysdir[MAX_PATH];
-    char path[MAX_PATH + 32];
-    UINT n = GetSystemDirectoryA(sysdir, (UINT)sizeof(sysdir));
-    if (n == 0 || n >= sizeof(sysdir) - 16)
-      return NULL;
-    snprintf(path, sizeof(path), "%s\\dbghelp.dll", sysdir);
-    {
-      HMODULE loaded = LoadLibraryA(path);
-      if (!loaded) return NULL;
-      if (loaded == g_self_module) {
-        FreeLibrary(loaded);
-        return NULL;
-      }
-      {
-        HMODULE prev = (HMODULE)InterlockedCompareExchangePointer(
-            (PVOID volatile *)&g_real_dbghelp, loaded, NULL);
-        if (prev != NULL) {
-          FreeLibrary(loaded);
-          mod = prev;
-        } else {
-          mod = loaded;
-        }
-      }
-    }
-  }
-
-  fn = GetProcAddress(mod, g_dbghelp_names[idx]);
-  if (fn) {
-    HMODULE fn_mod = NULL;
-    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           (LPCSTR)(uintptr_t)fn, &fn_mod) &&
-        fn_mod == g_self_module) {
-      return NULL;
-    }
-    InterlockedExchangePointer(&g_dbghelp_procs[idx], (PVOID)fn);
-  }
-  return (void *)fn;
-}
-
-/* --- Target Build 765779 Win64 PE profiles ------------------------------- */
 
 typedef struct OracleWinProfile {
   const char *name;
@@ -112,24 +53,9 @@ typedef struct OracleWinProfile {
   uint8_t   lua_error_sig[9];
 } OracleWinProfile;
 
-static const OracleWinProfile g_profiles[] = {
-  {
-    "DST Client Win64 (build 765779)", 1,
-    0x6b0f537aU, 0x00773000U, 0x004acb7cU,
-    0x482c80UL, 0x482c90UL, 0x482ea0UL, 0x483090UL,
-    0x483100UL, 0x483130UL, 0x4840d0UL, 0x485c90UL,
-    0x485ce0UL, 0x485e10UL, 0x486d40UL, 0x486ab0UL,
-    { 0x48,0x83,0xec,0x28, 0xe8,0x47,0x2b,0x00,0x00 }
-  },
-  {
-    "DST Dedicated Server Win64 (build 765779)", 0,
-    0x6b0f53a4U, 0x006d4000U, 0x0043a0acU,
-    0x41be00UL, 0x41be10UL, 0x41c020UL, 0x41c210UL,
-    0x41c280UL, 0x41c2b0UL, 0x41d250UL, 0x41ee10UL,
-    0x41ee70UL, 0x41efa0UL, 0x41fed0UL, 0x41fc40UL,
-    { 0x48,0x83,0xec,0x28, 0xe8,0x57,0x2b,0x00,0x00 }
-  }
-};
+#define SJ_DST_ORACLE_BUILD 1
+#include "../builds/active_win64_hooks.inc"
+#undef SJ_DST_ORACLE_BUILD
 
 /* Function pointer types matching PUC-Rio Lua 5.1.4 Win64 ABI */
 typedef const char *(*pfn_lua_Reader)(void *L, void *ud, size_t *sz);
@@ -539,28 +465,6 @@ static void hook_lua_close(void *L)
 
 /* --- PE matching & near-island trampoline allocation --------------------- */
 
-static const OracleWinProfile *match_host_pe(uintptr_t base)
-{
-  const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
-  const IMAGE_NT_HEADERS64 *nt;
-  size_t i;
-
-  if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE) return NULL;
-  nt = (const IMAGE_NT_HEADERS64 *)(base + (uintptr_t)dos->e_lfanew);
-  if (nt->Signature != IMAGE_NT_SIGNATURE ||
-      nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64)
-    return NULL;
-
-  for (i = 0; i < sizeof(g_profiles) / sizeof(g_profiles[0]); i++) {
-    if (nt->FileHeader.TimeDateStamp == g_profiles[i].timestamp &&
-        nt->OptionalHeader.SizeOfImage == g_profiles[i].size_of_image &&
-        nt->OptionalHeader.AddressOfEntryPoint == g_profiles[i].entry_point) {
-      return &g_profiles[i];
-    }
-  }
-  return NULL;
-}
-
 static uint8_t *alloc_near_trampoline(uintptr_t near_addr, size_t sz)
 {
   SYSTEM_INFO si;
@@ -618,11 +522,8 @@ typedef struct WinOracleHook {
   int enabled;
 } WinOracleHook;
 
-static void oracle_win64_attach(void)
+static void sj_start_profile(uintptr_t exe_base, const OracleWinProfile *prof)
 {
-  HMODULE hExe;
-  uintptr_t exe_base;
-  const OracleWinProfile *prof;
   uint8_t *island;
   size_t i, active_count = 0;
   DWORD old_prot = 0;
@@ -630,12 +531,6 @@ static void oracle_win64_attach(void)
 
   sj_oracle_init_ex(0);
   if (!sj_oracle_is_active()) return;
-
-  hExe = GetModuleHandleA(NULL);
-  if (!hExe) return;
-  exe_base = (uintptr_t)hExe;
-  prof = match_host_pe(exe_base);
-  if (!prof) return;
 
   /* 1. Verify 4-byte prologues of all unhooked Klei native helpers. */
   {
@@ -686,63 +581,7 @@ static void oracle_win64_attach(void)
   want_hook   = sj_oracle_hook_enabled();
 
   WinOracleHook hooks[] = {
-    { "luaL_loadbuffer",  0x484ee0, 0x41e060,  9, 0,
-      { 0x48,0x83,0xec,0x38, 0x48,0x89,0x54,0x24,0x20 },
-      (void *)hook_luaL_loadbuffer,  (void **)&tramp_luaL_loadbuffer,  want_load },
-    { "luaL_loadstring",  0x484f10, 0x41e090,  6, 0,
-      { 0x40,0x57, 0x48,0x83,0xec,0x30 },
-      (void *)hook_luaL_loadstring,  (void **)&tramp_luaL_loadstring,  want_load },
-    { "luaL_loadfile",    0x484cc0, 0x41de40, 11, 0,
-      { 0x40,0x53, 0x56, 0x57, 0x48,0x81,0xec,0x40,0x02,0x00,0x00 },
-      (void *)hook_luaL_loadfile,    (void **)&tramp_luaL_loadfile,    want_load },
-    { "lua_load",         0x483cf0, 0x41ce70,  5, 0,
-      { 0x48,0x89,0x5c,0x24,0x08 },
-      (void *)hook_lua_load,         (void **)&tramp_lua_load,         want_load },
-    { "lua_pcall",        0x483c60, 0x41cde0,  5, 0,
-      { 0x48,0x89,0x5c,0x24,0x08 },
-      (void *)hook_lua_pcall,        (void **)&tramp_lua_pcall,        1 },
-    { "lua_error",        0x483f60, 0x41d0e0,  9, 1,
-      { 0 }, /* filled from prof->lua_error_sig below */
-      (void *)hook_lua_error,        NULL,                             1 },
-    { "lua_call",         0x483c00, 0x41cd80,  5, 0,
-      { 0x48,0x89,0x5c,0x24,0x08 },
-      (void *)hook_lua_call,         (void **)&tramp_lua_call,         want_call },
-    { "lua_dump",         0x483d40, 0x41cec0,  8, 0,
-      { 0x48,0x83,0xec,0x38, 0x48,0x8b,0x41,0x10 },
-      (void *)hook_lua_dump,         (void **)&tramp_lua_dump,         want_dump },
-    { "lua_getfield",     0x4836b0, 0x41c830,  5, 0,
-      { 0x48,0x89,0x5c,0x24,0x08 },
-      (void *)hook_lua_getfield,     (void **)&tramp_lua_getfield,     want_field },
-    { "lua_setfield",     0x483920, 0x41caa0,  5, 0,
-      { 0x48,0x89,0x5c,0x24,0x08 },
-      (void *)hook_lua_setfield,     (void **)&tramp_lua_setfield,     want_field },
-    { "lua_setfenv",      0x483b60, 0x41cce0,  5, 0,
-      { 0x48,0x89,0x5c,0x24,0x08 },
-      (void *)hook_lua_setfenv,      (void **)&tramp_lua_setfenv,      want_compat },
-    { "lua_getfenv",      0x483870, 0x41c9f0,  7, 0,
-      { 0x48,0x83,0xec,0x28, 0x4c,0x8b,0xd1 },
-      (void *)hook_lua_getfenv,      (void **)&tramp_lua_getfenv,      want_compat },
-    { "lua_setmetatable", 0x483aa0, 0x41cc20,  6, 0,
-      { 0x40,0x53, 0x48,0x83,0xec,0x20 },
-      (void *)hook_lua_setmetatable, (void **)&tramp_lua_setmetatable, want_compat },
-    { "lua_getmetatable", 0x483810, 0x41c990,  7, 0,
-      { 0x48,0x83,0xec,0x28, 0x4c,0x8b,0xd1 },
-      (void *)hook_lua_getmetatable, (void **)&tramp_lua_getmetatable, want_compat },
-    { "lua_gc",           0x483da0, 0x41cf20,  5, 0,
-      { 0x48,0x89,0x5c,0x24,0x08 },
-      (void *)hook_lua_gc,           (void **)&tramp_lua_gc,           want_gc },
-    { "lua_resume",       0x489ac0, 0x422c50,  6, 0,
-      { 0x40,0x53, 0x48,0x83,0xec,0x20 },
-      (void *)hook_lua_resume,       (void **)&tramp_lua_resume,       want_compat },
-    { "ll_require",       0x49a580, 0x433710,  5, 0,
-      { 0x48,0x89,0x5c,0x24,0x08 },
-      (void *)hook_ll_require,       (void **)&tramp_ll_require,       want_compat },
-    { "lua_newstate",     0x48a060, 0x4231f0,  5, 0,
-      { 0x48,0x89,0x5c,0x24,0x10 },
-      (void *)hook_lua_newstate,     (void **)&tramp_lua_newstate,     want_hook },
-    { "lua_close",        0x48a240, 0x4233d0,  5, 0,
-      { 0x48,0x89,0x5c,0x24,0x08 },
-      (void *)hook_lua_close,        (void **)&tramp_lua_close,        1 },
+    SJ_WIN64_ORACLE_HOOK_ENTRIES
   };
   size_t nhooks = sizeof(hooks) / sizeof(hooks[0]);
 
@@ -857,18 +696,13 @@ static void oracle_win64_attach(void)
                  want_hook ? "ON" : "OFF", g_sj_oracle.ring_cap);
 }
 
-BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
+static void sj_stop_profile(void)
 {
-  if (fdwReason == DLL_PROCESS_ATTACH) {
-    g_self_module = (HMODULE)hinstDLL;
-    DisableThreadLibraryCalls(hinstDLL);
-    oracle_win64_attach();
-  } else if (fdwReason == DLL_PROCESS_DETACH && !lpvReserved) {
-    sj_oracle_shutdown();
-    if (g_sj_oracle_tls_idx != TLS_OUT_OF_INDEXES) {
-      TlsFree(g_sj_oracle_tls_idx);
-      g_sj_oracle_tls_idx = TLS_OUT_OF_INDEXES;
-    }
+  sj_oracle_shutdown();
+  if (g_sj_oracle_tls_idx != TLS_OUT_OF_INDEXES) {
+    TlsFree(g_sj_oracle_tls_idx);
+    g_sj_oracle_tls_idx = TLS_OUT_OF_INDEXES;
   }
-  return TRUE;
 }
+
+#include "../inject/sj_win64_entry.inc"

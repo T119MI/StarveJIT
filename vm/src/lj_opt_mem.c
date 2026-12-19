@@ -253,10 +253,32 @@ int LJ_FASTCALL lj_opt_fwd_tptr(jit_State *J, IRRef lim)
   IRRef ref = J->chain[IR_NEWREF];
   while (ref > lim) {
     IRIns *newref = IR(ref);
+#if defined(SJ_USE_SLAB) && LJ_GC64 && LJ_TARGET_X64
+    /* A guarded two-slot tombstone replacement never touches array
+    ** storage. Keep array bounds and base pointers hoisted across it. */
+    if (irt_isguard(newref->t) && fins->o == IR_FLOAD &&
+        (fins->op2 == IRFL_TAB_ASIZE || fins->op2 == IRFL_TAB_ARRAY)) {
+      ref = newref->prev;
+      continue;
+    }
+#endif
     if (ta == newref->op1 || aa_table(J, ta, newref->op1) != ALIAS_NO)
       return 0;  /* Conflict. */
     ref = newref->prev;
   }
+#if defined(STARVEJIT) && LJ_GC64
+  /* An inlined transition publishes a new shape without a NEWREF. */
+  if (!J2G(J)->sj_no_shape &&
+      (fins->o == IR_HREF || fins->op2 == IRFL_TAB_NODE ||
+       fins->op2 == IRFL_TAB_FREETOP || fins->op2 == IRFL_TAB_BLOOM)) {
+    for (ref = J->chain[IR_FSTORE]; ref > lim; ref = IR(ref)->prev) {
+      IRIns *fr = IR(IR(ref)->op1);
+      if (fr->op2 == IRFL_TAB_NODE &&
+          (fr->op1 == ta || aa_table(J, ta, fr->op1) != ALIAS_NO))
+        return 0;
+    }
+  }
+#endif
   return fwd_aa_tab_clear(J, lim, ta);
 }
 
@@ -680,6 +702,7 @@ TRef LJ_FASTCALL lj_opt_fwd_alen(jit_State *J)
   IROp op;
 #ifdef STARVEJIT
   lim = sj_last_ccall(J, lim);
+  fins->op2 = REF_NIL;  /* Re-prove append hints during loop unrolling. */
 #endif
 
   /* Search for conflicting HSTORE or NEWREF with numeric key. */
@@ -721,7 +744,19 @@ TRef LJ_FASTCALL lj_opt_fwd_alen(jit_State *J)
 	  if (!irt_isnil(store->t) &&
 	      idx->o == IR_ADD && idx->op1 == ref &&
 	      IR(idx->op2)->o == IR_KINT && IR(idx->op2)->i == 1) {
-	    /* Note: this requires an extra PHI check in loop unroll. */
+#ifdef STARVEJIT
+            /* The hinted search can skip only the unchanged prefix of the
+            ** previous binary search. An earlier aliasing write invalidates it. */
+            IRRef prior = store->prev;
+            while (prior > ref) {
+              IRIns *prev = IR(prior);
+              IRRef other = IR(IR(prev->op1)->op1)->op1;
+              if (other == tab || aa_table(J, tab, other) != ALIAS_NO)
+                goto doemit;
+              prior = prev->prev;
+            }
+#endif
+            /* Note: this requires an extra PHI check in loop unroll. */
 	    fins->op2 = aref->op2;  /* Set ALEN hint. */
 	  }
 	  goto doemit;  /* Conflicting store, possibly giving a hint. */

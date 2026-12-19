@@ -6,7 +6,7 @@ Each `dst/opt/sj_dst_opt_*.c` is a thin **single-TU unity driver** that `#includ
 
 | Slice | Lines | Opts / Subsystems |
 |---|---:|---|
-| `01_rvas_765779.inc` | 1,759 | Includes, macros, all Build 765779 ELF64 PIE `DST_OFF_*` RVAs |
+| `01_base_and_rvas.inc` | 164 | Includes, macros, shared struct layouts & active `dst/builds/active_{meta,linux_rvas}.inc` slices |
 | `02_patch_infra.inc` | 757 | Shared state, trampoline/detour/vtable patcher, Opt 1–3 |
 | `03_unit_kernels_r22_r34.inc` | 2,231 | Unit-testable kernels: Rounds 22–28, 33B, 34B (Opts 64A–75D) |
 | `04_unit_kernels_r19_r21_r29.inc` | 1,363 | Unit-testable kernels: Rounds 19–21, 29 (Opts 62A–72D) |
@@ -22,7 +22,7 @@ Each `dst/opt/sj_dst_opt_*.c` is a thin **single-TU unity driver** that `#includ
 | `14_entity_lifecycle_empu.inc` | 2,357 | Opt 14 (`FixedUpdate`), Opt 15/16 (`RM3`/`mAwakeEntities`), Opt 46B/C, Opt 69C (`EMPU v6`) |
 | `15_spatial_findentities.inc` | 2,910 | Opt 17/60A (`SpatialHash`/`FindEntities`), Opt 44 (`QueryTwoCircles`), Opt 18 (deferred broadphase) |
 | `16_luna_proxies_sleep.inc` | 2,710 | Opt 23/64B/65A–D proxies, Opt 66A Bullet slab, Opt 66B/67C 33 Luna thunks, Opt 20A/46A/71B sleep |
-| `17a_wake_pacing.inc` | 2,145 | Opt 20C (`OnEntityWake` FIFO burst pacing) |
+| `17a_wake_pacing.inc` | 1,784 | Opt 20C (synchronous wake and sleep no-op checks) |
 | `17b_bt_step_st.inc` | 1,947 | Bullet single-thread step/narrowphase/AABB (Opts 67B/68C/69B/70A/21) |
 | `18_bullet_mt_narrowphase.inc` | 1,685 | Opt 42 worker pool, stackless `btQuantizedBvh`, fused narrowphase, Opt 42C parallel pairs |
 | `19a_bullet_mt_solver.inc` | 1,658 | Opt 42D/55D/71C-2/72A-5/73D-4 128-color giant-island solver |
@@ -52,6 +52,11 @@ Each `dst/opt/sj_dst_opt_*.c` is a thin **single-TU unity driver** that `#includ
 | Slice | Lines | Opts / Subsystems |
 |---|---:|---|
 | `01_host_kernels.inc` | 695 | Host-runnable pure-C unit kernels (Bullet adj, Opt 7 BloomCull, Opt 8 UniformCache, Opt 9A) |
-| `02_client_hooks_base.inc` | 273 | Client RVAs, detour/trampoline patcher, shared Win64 client hook state |
-| `03_opt3_netpace.inc` | 1,537 | Opt 3 (`OnFramePacket` strictly-FIFO NetPace + `PhysDefer` frame-budgeted Bullet wake) |
-| `04_opt7_8_bloom_gles2_init.inc` | 793 | Opt 7 (Bloom occluder culling), Opt 8 (GLES2 uniform cache + bone trim), `sj_dst_opt_win64_install()` |
+| `02_client_hooks_base.inc` | 281 | Per-build client data, detour/trampoline patcher, shared Win64 client hook state |
+| `03_opt3_netpace.inc` | 1,522 | Opt 3 (`OnFramePacket` strictly-FIFO NetPace + `PhysDefer` frame-budgeted Bullet wake) |
+| `04_opt7_8_bloom_gles2_init.inc` | 1,027 | Opt 7 (Bloom occluder culling), Opt 8 (GLES2 uniform cache + bone trim), `sj_dst_opt_win64_install()` |
+| `sj_anim_mesh_win64.h` | 1,509 | Opt-in mesh cache, symbol effects and child draws |
+| `sj_anim_mesh_gl_win64.h` | 324 | GL buffers, shaders and saved rendering state |
+| `sj_anim_stencil_win64.h` | 899 | Stencil and optional whole-object opacity passes |
+
+Each supported build has its own client bindings in `dst/builds/<build>/win64_client.inc`. The shared Windows entry selects one matching role and build. The cache and renderbuffer cleanup are independently opt-in. See [client options](../../docs/env-vars.md).

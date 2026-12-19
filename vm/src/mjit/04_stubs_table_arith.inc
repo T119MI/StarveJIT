@@ -746,7 +746,7 @@
     uint32_t j_black_ins, j_nomt, j_nonimm, j_noprop;
     uint32_t j_pp_s1, j_pp_s2, j_pp_s3;
     uint32_t j_pp_gotpt, j_pp_nopt, j_pp_pt_notab, j_pp_pt_mt, j_pp_pt_bl;
-    uint32_t j_newkey, j_nilnoop, j_hmask0, j_isreg, j_occ_mp, j_key_nonnil;
+    uint32_t j_newkey, j_hmask0, j_isreg, j_occ_mp, j_key_nonnil;
     uint32_t j_col_notstr, j_col_diffmp, j_col_full;
 
     e_align16(c);
@@ -1260,11 +1260,9 @@
 
     /* Brand-new string key insert into non-black table! */
     e_patch_here(c, j_newkey);
-    e_cmp_ri(c, X_R8, -1);			/* storing nil to missing key = no-op! */
-    j_nilnoop = e_jcc_rel32(c, MJIT_CC_E);
+    e_cmp32_mi(c, X_RCX, OFS_TAB_FREETOP_OFS, 0);
+    j_hmask0 = e_jcc_rel32(c, MJIT_CC_LE);
     e_mov32_rm(c, X_R11, X_RCX, OFS_TAB_HMASK);
-    e_test32_rr(c, X_R11, X_R11);
-    j_hmask0 = e_jcc_rel32(c, MJIT_CC_E);
     e_mov_rm(c, R_KBASE, R_DISP, OFS_DISP_REGISTRY);
     e_cleartp(c, R_KBASE);
     e_cmp_rr(c, R_KBASE, X_RCX);
@@ -1287,7 +1285,6 @@
     e_bts32_rr(c, X_R9, X_RAX);
     e_mov32_mr(c, X_RCX, OFS_TAB_BLOOM, X_R9);
     e_mov8_mi(c, X_RCX, OFS_TAB_NOMM, 0);
-    e_patch_here(c, j_nilnoop);
     e_pop(c, R_KBASE);
     e_ret(c);
 
@@ -1611,7 +1608,7 @@
   {
     uint32_t j_s1, j_not_num, j_s3, j_s4, j_s5, j_s6, j_noblack, j_tsetv_sh;
     uint32_t j_not_str, j_bloom0, j_found, j_miss, j_tomb, j_noblack2;
-    uint32_t j_tv_hasmt, j_tv_black, j_tv_newkey, j_tv_nilnoop, j_tv_hmask0;
+    uint32_t j_tv_hasmt, j_tv_black, j_tv_newkey, j_tv_hmask0;
     uint32_t j_tv_isreg, j_tv_occ_mp, j_tv_keynn, j_tv_cnotstr, j_tv_cdiffmp, j_tv_cfull;
     e_align16(c);
     a->stubs[STUB_TSETV] = (uint32_t)(a->used + c->len);
@@ -1753,11 +1750,9 @@
     e_ret(c);
 
     e_patch_here(c, j_tv_newkey);
-    e_cmp_ri(c, X_R8, -1);
-    j_tv_nilnoop = e_jcc_rel32(c, MJIT_CC_E);
+    e_cmp32_mi(c, X_RCX, OFS_TAB_FREETOP_OFS, 0);
+    j_tv_hmask0 = e_jcc_rel32(c, MJIT_CC_LE);
     e_mov32_rm(c, X_R11, X_RCX, OFS_TAB_HMASK);
-    e_test32_rr(c, X_R11, X_R11);
-    j_tv_hmask0 = e_jcc_rel32(c, MJIT_CC_E);
     e_mov_rm(c, R_KBASE, R_DISP, OFS_DISP_REGISTRY);
     e_cleartp(c, R_KBASE);
     e_cmp_rr(c, R_KBASE, X_RCX);
@@ -1776,7 +1771,6 @@
     e_bts32_rr(c, X_R9, X_RAX);
     e_mov32_mr(c, X_RCX, OFS_TAB_BLOOM, X_R9);
     e_mov8_mi(c, X_RCX, OFS_TAB_NOMM, 0);
-    e_patch_here(c, j_tv_nilnoop);
     e_pop(c, R_KBASE);
     e_ret(c);
 
@@ -1820,7 +1814,7 @@
     e_patch_here(c, j_not_str);
     {
       uint32_t j_g_s1, j_g_s2, j_g_h0, j_g_found, j_g_miss, j_g_tomb;
-      uint32_t j_g_hasmt, j_g_newkey, j_g_nilnoop, j_g_isreg, j_g_occ, j_g_knn;
+      uint32_t j_g_hasmt, j_g_newkey, j_g_single, j_g_isreg, j_g_occ, j_g_knn;
       uint32_t j_g_noblack, j_g_bar_tail1, j_g_bar_tail2;
       uint32_t j_g_cns1, j_g_cns2, j_g_cdiffmp, j_g_cfull;
       e_cmp32_ri(c, X_R11, (int32_t)LJ_TUDATA);
@@ -1908,8 +1902,8 @@
       e_ret(c);
 
       e_patch_here(c, j_g_newkey);
-      e_cmp_ri(c, X_R8, -1);
-      j_g_nilnoop = e_jcc_rel32(c, MJIT_CC_E);
+      e_cmp32_mi(c, X_RCX, OFS_TAB_FREETOP_OFS, 0);
+      j_g_single = e_jcc_rel32(c, MJIT_CC_E);
       e_mov_rm(c, R_KBASE, R_DISP, OFS_DISP_REGISTRY);
       e_cleartp(c, R_KBASE);
       e_cmp_rr(c, R_KBASE, X_RCX);
@@ -1975,13 +1969,13 @@
         e_call_c(c, (const void *)mjit_h_anybarriert);
         e_patch_here(c, j_nb);
       }
-      e_patch_here(c, j_g_nilnoop);
       e_pop(c, R_KBASE);
       e_ret(c);
 
       e_patch_here(c, j_g_s1);
       e_patch_here(c, j_g_s2);
       e_patch_here(c, j_g_h0);
+      e_patch_here(c, j_g_single);
       e_patch_here(c, j_g_hasmt);
       e_patch_here(c, j_g_isreg);
       e_patch_here(c, j_g_knn);

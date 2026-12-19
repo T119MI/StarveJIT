@@ -1493,7 +1493,7 @@ static void sj_conn_bulk_on_local_ref(uint8_t *conn, void *const *new_reps,
       typedef uint32_t (*ol_ins_conn_fn)(void *list, void **key, SjMockLsr **val,
                                          uint8_t allow_dup, const char *file,
                                          uint32_t line, void *cmp_fn);
-      ol_ins_conn_fn ol_ins = (ol_ins_conn_fn)(g_opt_pie + 0x30ed70UL);
+      ol_ins_conn_fn ol_ins = (ol_ins_conn_fn)(g_opt_pie + DST_OFF_OL_INSERT_CONN);
       void *cmp_fn = (void *)(g_opt_pie + DST_OFF_RM3_CMP_REF_IDX);
       op_del_arr(merged);
       for (i = 0; i < n_new; i++) {

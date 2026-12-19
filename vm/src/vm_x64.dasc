@@ -1786,15 +1786,14 @@ static void build_subroutines(BuildCtx *ctx)
   |
   |.ffunc_2 xpcall
   |  mov L:RB, SAVE_L
-  |  lea RA, [BASE+NARGS:RD*8]
+  |  lea RA, [BASE+24]
   |  cmp RA, L:RB->maxstack; ja ->fff_fallback
   |  mov LFUNC:RA, [BASE+8]
-  |  checktp_nc LFUNC:RA, LJ_TFUNC, ->fff_fallback
   |  mov LFUNC:RB, [BASE]		// Swap function and traceback.
   |  mov [BASE], LFUNC:RA
   |  mov [BASE+8], LFUNC:RB
   |  lea RA, [BASE+24]
-  |  sub NARGS:RDd, 2
+  |  mov NARGS:RDd, 1   // Lua 5.1 invokes the protected function with no arguments
   |  mov PCd, 24+FRAME_PCALL
   |  jmp <1
   |
@@ -1956,11 +1955,41 @@ static void build_subroutines(BuildCtx *ctx)
   |
   |.ffunc coroutine_yield
   |  mov L:RB, SAVE_L
-  |  test aword L:RB->cframe, CFRAME_RESUME
-  |  jz ->fff_fallback
   |  mov L:RB->base, BASE
   |  lea RD, [BASE+NARGS:RD*8-8]
   |  mov L:RB->top, RD
+  |  // Yield from the resumed Lua function itself, including a stitch.
+  |  test aword L:RB->cframe, CFRAME_RESUME
+  |  jz >4
+  |  mov RA, [BASE-8]
+  |  test RAd, FRAME_TYPE
+  |  jnz >2
+  |  cmp byte [RA-4], BC_ITERC; je >4
+  |  movzx RAd, byte [RA-3]
+  |  neg RA
+  |  cmp qword [BASE+RA*8-24], 16+FRAME_CP
+  |  je >3
+  |  jmp >4
+  |2:
+  |.if JIT
+  |  mov TMPRd, RAd
+  |  and TMPRd, FRAME_TYPEP
+  |  cmp TMPRd, FRAME_CONT; jne >4
+  |  lea TMPR, [->cont_stitch]
+  |  cmp [BASE-32], TMPR; jne >4
+  |  mov TMPR, [BASE-24]
+  |  cmp byte [TMPR-4], BC_ITERC; je >4
+  |  and RA, -8
+  |  neg RA
+  |  cmp qword [BASE+RA-8], 16+FRAME_CP
+  |  je >3
+  |.endif
+  |4:
+  |  mov SAVE_PC, PC
+  |  mov L:CARG1, L:RB
+  |  call extern sj_check_yield
+  |  mov BASE, L:RB->base
+  |3:
   |  xor RDd, RDd
   |  mov aword L:RB->cframe, RD
   |  mov al, LUA_YIELD
@@ -2237,46 +2266,47 @@ static void build_subroutines(BuildCtx *ctx)
   |
   |.ffunc string_sub
   |  ffgccheck
-  |  mov TMPRd, -1
+  |  mov TMPR, -1
   |  cmp NARGS:RDd, 1+2;  jb ->fff_fallback
   |  jna >1
   |.if DUALNUM
   |  mov TMPR, [BASE+16]
   |  checkint TMPR, ->fff_fallback
+  |  movsxd TMPR, TMPRd
   |.else
   |  checknumtp [BASE+16], ->fff_fallback
-  |  cvttsd2si TMPRd, qword [BASE+16]
+  |  cvttsd2si TMPR, qword [BASE+16]
   |.endif
   |1:
   |  mov STR:RB, [BASE]
   |  checkstr STR:RB, ->fff_fallback
   |.if DUALNUM
   |  mov ITYPE, [BASE+8]
-  |  mov RAd, ITYPEd			// Must clear hiword for lea below.
+  |  movsxd RA, ITYPEd
   |  sar ITYPE, 47
   |  cmp ITYPEd, LJ_TISNUM
   |  jne ->fff_fallback
   |.else
   |  checknumtp [BASE+8], ->fff_fallback
-  |  cvttsd2si RAd, qword [BASE+8]
+  |  cvttsd2si RA, qword [BASE+8]
   |.endif
   |  mov RCd, STR:RB->len
-  |  cmp RCd, TMPRd			// len < end? (unsigned compare)
+  |  cmp RC, TMPR			// len < end? (unsigned compare)
   |  jb >5
   |2:
-  |  test RAd, RAd			// start <= 0?
+  |  test RA, RA			// start <= 0?
   |  jle >7
   |3:
-  |  sub TMPRd, RAd			// start > end?
+  |  sub TMPR, RA			// start > end?
   |  jl ->fff_emptystr
-  |  lea RD, [STR:RB+RAd+#STR-1]
+  |  lea RD, [STR:RB+RA+#STR-1]
   |  add TMPRd, 1
   |4:
   |  jmp ->fff_newstr
   |
   |5:  // Negative end or overflow.
   |  jl >6
-  |  lea TMPRd, [TMPRd+RCd+1]		// end = end+(len+1)
+  |  lea TMPR, [TMPR+RC+1]		// end = end+(len+1)
   |  jmp <2
   |6:  // Overflow.
   |  mov TMPRd, RCd			// end = len
@@ -2284,8 +2314,8 @@ static void build_subroutines(BuildCtx *ctx)
   |
   |7:  // Negative start or underflow.
   |  je >8
-  |  add RAd, RCd			// start = start+(len+1)
-  |  add RAd, 1
+  |  add RA, RC			// start = start+(len+1)
+  |  add RA, 1
   |  jg <3				// start > 0?
   |8:  // Underflow.
   |  mov RAd, 1				// start = 1
@@ -3219,14 +3249,18 @@ static void build_subroutines(BuildCtx *ctx)
   |  mov qword [NEXT_PTR+qword*1], LJ_TNIL
   |  ret
 #if defined(STARVEJIT) && LJ_GC64
-  |8:  // Traverse shaped table slots[0..sh->nkeys-1].
+  |8:  // Traverse shaped table in hash order.
   |  mov NEXT_PTR, NEXT_TAB->node		// SJShape *sh
-  |  movzx NEXT_ASIZE, byte [NEXT_PTR+(int)offsetof(SJShape, nkeys)]
+  |  movzx NEXT_ASIZE, byte [NEXT_PTR+(int)offsetof(SJShape, span)]
   |  cmp NEXT_IDX, NEXT_ASIZE;  jae >3
   |  mov NEXT_PTR, NEXT_TAB->array		// TValue *slots
   |5:
-  |  mov NEXT_TMP, qword [NEXT_PTR+NEXT_IDX*8]
+  |  mov NEXT_TMP, NEXT_TAB->node
+  |  movzx NEXT_TMPd, byte [NEXT_TMP+NEXT_IDXa+(int)offsetof(SJShape, order)]
+  |  cmp NEXT_TMPd, 0xff;  je >6
+  |  mov NEXT_TMP, qword [NEXT_PTR+NEXT_TMP*8]
   |  cmp NEXT_TMP, LJ_TNIL;  jne >4
+  |6:
   |  add NEXT_IDX, 1
   |  cmp NEXT_IDX, NEXT_ASIZE;  jb <5
   |3:
@@ -3236,8 +3270,9 @@ static void build_subroutines(BuildCtx *ctx)
   |  lea NEXT_PTR, NEXT_RES_PTR
   |  mov qword [NEXT_PTR], NEXT_TMP
   |  mov NEXT_TMP, NEXT_TAB->node
+  |  movzx NEXT_ASIZE, byte [NEXT_TMP+NEXT_IDXa+(int)offsetof(SJShape, order)]
   |  mov NEXT_TMP, [NEXT_TMP+(int)offsetof(SJShape, keys)]
-  |  mov NEXT_TMP, [NEXT_TMP+NEXT_IDX*8]
+  |  mov NEXT_TMP, [NEXT_TMP+CARG4*8]
   |  settp NEXT_TMP, LJ_TSTR
   |  mov qword [NEXT_PTR+qword*1], NEXT_TMP
   |  NEXT_RES_IDX 1
@@ -4232,6 +4267,26 @@ static void build_subroutines(BuildCtx *ctx)
   |  jne >1
   |  cmp qword NODE:rax->key, LJ_TNIL
   |  jne >9
+  |  cmp dword TAB:rcx->sj_freetop_ofs, 0
+  |  jne >3
+  |  // Empty singleton, or a second string on a hash-only record.
+  |  // The first string is already in its two-slot main position.
+  |  cmp dword TAB:rcx->hmask, 1
+  |  jne >9
+  |  mov r8, TAB:rcx->node
+  |  lea r8, [r8*2+#NODE]
+  |  sub r8, rax                  // other physical slot
+  |  cmp qword NODE:r8->key, LJ_TNIL
+  |  je >3
+  |  cmp dword TAB:rcx->asize, 0
+  |  jne >9
+  |  cmp qword NODE:r8->val, LJ_TNIL
+  |  je >9
+  |  mov r8, NODE:r8->key
+  |  sar r8, 47
+  |  cmp r8d, LJ_TSTR
+  |  jne >9
+  |3:
   |  mov r8d, STR:rdx->sid
   |  and r8d, 31
   |  bts dword TAB:rcx->sj_str_bloom, r8d
@@ -4278,6 +4333,13 @@ static void build_subroutines(BuildCtx *ctx)
   |  // Same mainpos (true hash collision): chain-insert at empty freenode, no Brent move.
   |  mov r8d, TAB:rcx->sj_freetop_ofs
   |  mov r9, TAB:rcx->node
+  |  test r8d, r8d
+  |  jnz >2
+  |  cmp dword TAB:rcx->hmask, 1
+  |  jne >8
+  |  cmp dword TAB:rcx->asize, 0
+  |  jne >8
+  |  mov r8d, 2*#NODE             // H1 -> H2, both keys are strings
   |2:
   |  test r8d, r8d
   |  jz >8
@@ -4383,9 +4445,8 @@ static void build_subroutines(BuildCtx *ctx)
   |  test byte [rdx+(int)offsetof(GChead, marked)], LJ_GC_WHITES
   |  jnz ->vm_newref_gc_slow
   |5:
-  |  mov eax, TAB:rcx->hmask
-  |  test eax, eax
-  |  jz ->vm_newref_gc_slow
+  |  cmp dword TAB:rcx->sj_freetop_ofs, 0  // empty, shaped, singleton or exhausted
+  |  jle ->vm_newref_gc_slow
   |  push r8
   |  push r9
   |  mov r8, [DISPATCH+DISPATCH_GL(registrytv)]
@@ -4569,8 +4630,6 @@ static void build_subroutines(BuildCtx *ctx)
   |  add rax, r8
   |  cmp byte [rax+(int)offsetof(SJTNewFB, asize_idx)], 0
   |  jne >4
-  |  cmp word [rax+(int)offsetof(SJTNewFB, shape_id)], 0xffff
-  |  je >4
   |  cmp byte [rax+(int)offsetof(SJTNewFB, shape_votes)], 4
   |  jb >4
   |  push r10
@@ -4614,11 +4673,11 @@ static void build_subroutines(BuildCtx *ctx)
   |  jne >2
   |  cmp byte [r10+(int)offsetof(SJTNewFB, asize_idx)], 0
   |  jne >2
-  |  cmp word [r10+(int)offsetof(SJTNewFB, shape_id)], 0xffff
-  |  je >2
   |  cmp byte [r10+(int)offsetof(SJTNewFB, shape_votes)], 4
   |  jae ->vm_tnew_shape_fast_in
   |2:
+  |  cmp word [rdx-2], 0    // A record that cannot use its shape keeps its declared size.
+  |  jne >8
   |  // Path A: Ready skeleton template (tpl_state == 3 && !tpl_disabled && tpl_id >= 1)
   |  cmp byte [r10+(int)offsetof(SJTNewFB, tpl_state)], 3
   |  jne >3
@@ -4682,6 +4741,11 @@ static void build_subroutines(BuildCtx *ctx)
   |  call ->vm_tnew_hcolo_fast
   |  test rax, rax
   |  jz >7
+  |  // Reserve capacity, keeping an empty constructor logically empty.
+  |  mov dword TAB:rax->hmask, 0
+  |  lea rcx, [DISPATCH+DISPATCH_GL(nilnode)]
+  |  mov TAB:rax->node, rcx
+  |  mov dword TAB:rax->sj_freetop_ofs, 0
   |  jmp >6
   |1:
   |  call ->vm_tnew_hash_fast
@@ -4715,23 +4779,10 @@ static void build_subroutines(BuildCtx *ctx)
   |  pop r10; pop r9; pop r8
   |  ret
   |5:
-  |  // Pure array presized (hbits == 0, asize_idx 1..4)
-  |  cmp byte [r10+(int)offsetof(SJTNewFB, hbits)], 0
-  |  jne >8
-  |  movzx ecx, byte [r10+(int)offsetof(SJTNewFB, asize_idx)]
-  |  cmp ecx, SJ_TNEW_FB_MAX_AIDX
-  |  ja >8
-  |  mov edx, 1
-  |  shl edx, cl			// edx = asize (2, 4, 8, 16)
-  |  lea r8d, [rdx*8+64]		// r8d = slot_sz (80, 96, 128, 192)
-  |  shl r8d, 16
-  |  lea ecx, [rcx*2+6]			// ecx = cls (8, 10, 12, 14)
-  |  shl ecx, 8
-  |  or ecx, r8d
-  |  or ecx, edx			// ecx = asize | (cls << 8) | (slot_sz << 16)
-  |  call ->vm_tnew_arr_fast
+  |  // Array feedback is not a Lua constructor size.
+  |  call ->vm_tnew_empty_fast
   |  test rax, rax
-  |  jz >7
+  |  jz <7
   |  jmp <6
   |8:
   |  pop r10; pop r9; pop r8
@@ -4747,11 +4798,10 @@ static void build_subroutines(BuildCtx *ctx)
   |  push r11
   |  cmp byte [DISPATCH+DISPATCH_GL(sj_prof_alloc_on)], 0
   |  jne >9
-  |  movzx eax, word [r10+(int)offsetof(SJTNewFB, shape_id)]
-  |  cmp eax, 2
-  |  jae >1
-  |  mov eax, 1
-  |1:
+  |  // Feedback reserves storage. Only actual writes can introduce keys.
+  |  movzx eax, word [rdx-2]
+  |  shr eax, 11
+  |  add eax, 1                          // root for declared hash capacity
   |  movzx edx, word [DISPATCH+DISPATCH_GG(sj_shape_count)]
   |  cmp eax, edx
   |  ja >9
@@ -4769,10 +4819,6 @@ static void build_subroutines(BuildCtx *ctx)
   |  mov64 r8, 0x0073148310620c41ULL
   |  shr r8, cl
   |  and r8d, 31				// r8d = cap / 2
-  |  lea eax, [r8+r8]				// eax = cap
-  |  movzx ecx, byte [r11+(int)offsetof(SJShape, nkeys)]
-  |  cmp eax, ecx
-  |  jb >9					// cap < sh->nkeys -> C adjusts cap_cls
   |  shl r8d, 4				// r8d = cap * 8 = cap_bytes (16..448)
   |  // Map cap_cls (0..10) -> slab_cls (8, 10..19)
   |  mov eax, 8
@@ -4809,20 +4855,11 @@ static void build_subroutines(BuildCtx *ctx)
   |  mov byte TAB:rax->marked, cl
   |  mov byte TAB:rax->gct, ~LJ_TTAB
   |  mov byte TAB:rax->nomm, SJ_TAB_NOMM_INIT
-  |  test byte [r11+(int)offsetof(SJShape, flags)], SJ_SHAPE_F_HAS_MM
-  |  jz >5
-  |  mov byte TAB:rax->nomm, 0
-  |5:
   |  movzx edx, byte [r10+(int)offsetof(SJTNewFB, shape_cap_cls)]
   |  lea ecx, [rdx+SJ_TAB_COLO_SHAPE]
   |  mov byte TAB:rax->colo, cl
   |  lea ecx, [r9+1]
-  |  cmp byte [r11+(int)offsetof(SJShape, nkeys)], 0
-  |  je >6
-  |  test byte [r11+(int)offsetof(SJShape, flags)], SJ_SHAPE_F_OOP_MARKED
-  |  jnz >6
   |  or ecx, SJ_TAB_UNMARKED_OOP
-  |6:
   |  mov word TAB:rax->sj_fb_slot, cx
   |  movzx ecx, byte [r10+(int)offsetof(SJTNewFB, gen)]
   |  mov byte TAB:rax->sj_fb_gen, cl
@@ -4838,8 +4875,7 @@ static void build_subroutines(BuildCtx *ctx)
   |  movzx r10d, word [r11+(int)offsetof(SJShape, id)]
   |  or edx, r10d
   |  mov dword TAB:rax->sj_freetop_ofs, edx
-  |  mov edx, dword [r11+(int)offsetof(SJShape, str_bloom)]
-  |  mov dword TAB:rax->sj_str_bloom, edx
+  |  mov dword TAB:rax->sj_str_bloom, 0
   |  // Zero-branch 16B-stride LJ_TNIL fill of slots[0..cap-1]
   |  lea rdx, [rcx+r8]
   |7:
@@ -5343,40 +5379,8 @@ static void build_subroutines(BuildCtx *ctx)
   |  pop r8
   |  ret
   |
-  |// Shared register-preserving fast stubs for IR_ALEN (lj_tab_len / lj_tab_len_hint).
-  |// vm_tab_len_hint_fast: rcx = GCtab *t, edx = hint (uint32).
-  |// vm_tab_len_fast:      rcx = GCtab *t.
-  |// Output: eax = MSize len. Clobbers: rax, rcx, rdx, flags. Preserves ALL other GPRs & XMMs.
-  |->vm_tab_len_hint_fast:
-  |  endbr
-  |  push r8
-  |  mov eax, TAB:rcx->asize
-  |  mov edx, edx
-  |  lea r8, [rdx+1]
-  |  cmp r8, rax
-  |  jb >1
-  |  ja >2
-  |  // hint + 1 == asize: valid iff hmask == 0 && array[hint] != nil
-  |  cmp dword TAB:rcx->hmask, 0
-  |  jne >2
-  |  mov r8, TAB:rcx->array
-  |  cmp qword [r8+rdx*8], LJ_TNIL
-  |  je >2
-  |  mov eax, edx
-  |  pop r8
-  |  ret
-  |1:
-  |  // hint + 1 < asize: valid iff array[hint] != nil && array[hint+1] == nil
-  |  mov r8, TAB:rcx->array
-  |  cmp qword [r8+rdx*8], LJ_TNIL
-  |  je >2
-  |  cmp qword [r8+rdx*8+8], LJ_TNIL
-  |  jne >2
-  |  mov eax, edx
-  |  pop r8
-  |  ret
-  |2:
-  |  pop r8
+  |// Exact IR_ALEN search. Input: rcx = table. Output: eax = length.
+  |// Clobbers rax, rcx, rdx and flags only.
   |->vm_tab_len_fast:
   |  endbr
   |  mov eax, TAB:rcx->asize
@@ -5498,7 +5502,7 @@ static void build_subroutines(BuildCtx *ctx)
   |2:
   |  mov eax, TAB:rcx->hmask
   |  test eax, eax
-  |  jz >8
+  |  jz >6
   |  mov rdx, TAB:rcx->node
   |  // R31A-P4b: Fix hmask==1 duplicate scan + 4/8-point strided quick-probes + 4-wide unroll!
   |  lea rcx, [rax+rax*2]
@@ -5567,6 +5571,22 @@ static void build_subroutines(BuildCtx *ctx)
   |  jne >9
   |  cmp rcx, rdx
   |  ja <3
+  |  jmp >8
+  |6:
+  |  // Shaped tables also have hmask == 0. Only their value slots
+  |  // determine emptiness, including when every field was deleted.
+  |  cmp dword TAB:rcx->sj_freetop_ofs, 0
+  |  jge >8
+  |  mov rdx, TAB:rcx->node
+  |  movzx eax, byte [rdx+(int)offsetof(SJShape, nkeys)]
+  |  mov rdx, TAB:rcx->array
+  |  test eax, eax
+  |  jz >8
+  |7:
+  |  cmp qword [rdx+rax*8-8], LJ_TNIL
+  |  jne >9
+  |  sub eax, 1
+  |  jnz <7
   |8:
   |  mov eax, 1
   |  ret
@@ -5672,12 +5692,15 @@ static void build_subroutines(BuildCtx *ctx)
   |  push r9
   |  mov edx, edx
   |  mov r8, TAB:rcx->node			// SJShape *sh
-  |  movzx eax, byte [r8+(int)offsetof(SJShape, nkeys)]
+  |  movzx eax, byte [r8+(int)offsetof(SJShape, span)]
   |  cmp edx, eax;  jae >5
   |  mov r9, TAB:rcx->array			// TValue *slots
   |1:
-  |  mov rcx, qword [r9+rdx*8]
+  |  movzx ecx, byte [r8+rdx+(int)offsetof(SJShape, order)]
+  |  cmp ecx, 0xff;  je >3
+  |  mov rcx, qword [r9+rcx*8]
   |  cmp rcx, LJ_TNIL;  jne >2
+  |3:
   |  add edx, 1
   |  cmp edx, eax;  jb <1
   |5:
@@ -5690,7 +5713,8 @@ static void build_subroutines(BuildCtx *ctx)
   |  lea rax, NEXT_FAST_RES_PTR
   |  mov qword [rax], rcx			// val
   |  mov r9, [r8+(int)offsetof(SJShape, keys)]
-  |  mov r9, [r9+rdx*8]
+  |  movzx ecx, byte [r8+rdx+(int)offsetof(SJShape, order)]
+  |  mov r9, [r9+rcx*8]
   |  settp rcx, r9, LJ_TSTR
   |  mov qword [rax+qword*1], rcx		// key
   |  add edx, 1
@@ -7208,6 +7232,16 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  cmp byte [DISPATCH+DISPATCH_GL(sj_tnew_presize)], 0
     |  jne >4				// R34A: route record literal BC_TNEW(0,1..4) through SJTNewFB!
     |9:
+    |  cmp TMPRd, SJ_TNEW_SINGLE
+    |  jne >9
+    |  mov ecx, (48<<16)|(11<<8)|1    // two physical nodes, one logical slot
+    |  mov [DISPATCH+DISPATCH_GL(cur_L)], L:RB
+    |  call ->vm_tnew_hcolo_fast
+    |  test rax, rax
+    |  jz >7
+    |  mov dword TAB:rax->sj_freetop_ofs, 0
+    |  jmp >6
+    |9:
     |  cmp TMPRd, SJ_TAB_COLO_HASH_MAX
     |  ja >8
     |  // Pure colocated hash hbits 1..6: nsz = 24<<hbits, cls from packed table
@@ -7227,6 +7261,7 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  call ->vm_tnew_hcolo_fast		// rax = GCtab * (or NULL on OOM)
     |  test rax, rax
     |  jnz >6
+    |7:
     |  movzx RDd, PC_RD
     |8:
 #endif
@@ -7239,7 +7274,11 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |2:
     |  mov L:CARG1, L:RB
     |  mov CARG2d, RDd
+#ifdef STARVEJIT
+    |  call extern lj_tab_new_ctor
+#else
     |  call extern lj_tab_new  // (lua_State *L, int32_t asize, uint32_t hbits)
+#endif
     |6:
     |  // Table * returned in eax (RC).
     |  mov BASE, L:RB->base
@@ -7736,6 +7775,8 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  jne ->vmeta_tsetv
     |  cmp aword NODE:r8->key, LJ_TNIL
     |  jne ->vmeta_tsetv
+    |  cmp dword TAB:RB->sj_freetop_ofs, 0
+    |  je ->vmeta_tsetv
     |  mov NODE:r8->key, RC
     |  mov ITYPE, [BASE+RA*8]
     |  mov NODE:r8->val, ITYPE
@@ -8088,6 +8129,19 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
 
   /* -- Calls and vararg handling ----------------------------------------- */
 
+  case BC_FR2:
+    |  ins_AD   // First compact argument and number of fixed arguments.
+    |  lea TMPR, [BASE+RA*8]
+    |  add RDd, MULTRES
+    |1:
+    |  sub RDd, 1; jz >2
+    |  mov ITYPE, [TMPR+RD*8-8]
+    |  mov [TMPR+RD*8], ITYPE
+    |  jmp <1
+    |2:
+    |  ins_next
+    break;
+
   case BC_CALL: case BC_CALLM:
     |  ins_A_C	// RA = base, (RB = nresults+1,) RC = nargs+1 | extra_nargs
     if (op == BC_CALLM) {
@@ -8295,16 +8349,18 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  add RCd, 1
     |  jmp <6
 #if defined(STARVEJIT) && LJ_GC64
-    |8:  // Traverse shaped table slots[0..sh->nkeys-1].
+    |8:  // Traverse shaped table in hash order.
     |  mov r8, TAB:RB->node		// r8 = SJShape *sh
-    |  movzx TMPRd, byte [r8+(int)offsetof(SJShape, nkeys)]
+    |  movzx TMPRd, byte [r8+(int)offsetof(SJShape, span)]
     |9:
     |  cmp RCd, TMPRd; jae <3		// End of iteration -> ITERL+1
-    |  cmp aword [ITYPE+RC*8], LJ_TNIL; je >5
-    |  mov TMPR, [ITYPE+RC*8]
+    |  movzx r9d, byte [r8+RC+(int)offsetof(SJShape, order)]
+    |  cmp r9d, 0xff; je >5
+    |  cmp aword [ITYPE+r9*8], LJ_TNIL; je >5
+    |  mov TMPR, [ITYPE+r9*8]
     |  mov [BASE+RA*8+8], TMPR
-    |  mov r9, [r8+(int)offsetof(SJShape, keys)]
-    |  mov r9, [r9+RC*8]
+    |  mov r8, [r8+(int)offsetof(SJShape, keys)]
+    |  mov r9, [r8+r9*8]
     |  settp r9, LJ_TSTR
     |  mov [BASE+RA*8], r9
     |  add RCd, 1
@@ -8576,7 +8632,7 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       if (!vk) {
 	|  checkint TMPR, ->vmeta_for
 	|  mov ITYPE, FOR_STEP
-	|  test ITYPEd, ITYPEd; js >5
+	|  test ITYPEd, ITYPEd; jle >5
 	|  sar ITYPE, 47;
 	|  cmp ITYPEd, LJ_TISNUM; jne ->vmeta_for
       } else {
@@ -8585,7 +8641,7 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
 	|  checkinttp FOR_STEP, ->assert_bad_for_arg_type
 #endif
 	|  mov ITYPE, FOR_STEP
-	|  test ITYPEd, ITYPEd; js >5
+	|  test ITYPEd, ITYPEd; jle >5
 	|  add RBd, ITYPEd; jo >1
 	|  setint RB
 	|  mov FOR_IDX, RB
@@ -8663,10 +8719,8 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     if (vk) {
       |  addsd xmm0, qword FOR_STEP
       |  movsd qword FOR_IDX, xmm0
-      |  test RB, RB; js >3
-    } else {
-      |  jl >3
     }
+    |  test RB, RB; jle >3        // Lua 5.1 takes the descending branch for both zeros.
     |  ucomisd xmm1, xmm0
     |1:
     |  movsd qword FOR_EXT, xmm0
@@ -9006,6 +9060,13 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       |  // (lua_State *L, lua_CFunction f)
       |  call aword [DISPATCH+DISPATCH_GL(wrapf)]
     }
+    |  // A C function can install a return hook during the call (sethook).
+    |  test byte [DISPATCH+DISPATCH_GL(hookmask)], LUA_MASKRET
+    |  jz >1
+    |  mov CARG2d, RDd
+    |  mov L:CARG1, L:RB
+    |  call extern sj_dispatch_creturn
+    |1:
     |  // nresults returned in eax (RD).
     |  mov BASE, L:RB->base
     |  mov [DISPATCH+DISPATCH_GL(cur_L)], L:RB

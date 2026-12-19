@@ -634,6 +634,7 @@ LJ_STATIC_ASSERT(sizeof(GCtab) == 64);
 #define SJ_SHAPE_COLO		0x40000000u
 #define SJ_SHAPE_ID_MASK	0x0000ffffu
 #define SJ_SHAPE_CAP_SHIFT	16u
+#define SJ_SHAPE_MAX_HBITS	4u	/* Largest record literal eligible for shaping. */
 #define SJ_SHAPE_MAX_KEYS	56u
 #define SJ_SHAPE_NCAPCLS	11u
 #define SJ_SHAPE_MAX_TRANS	32u
@@ -650,7 +651,7 @@ typedef struct SJShape {
   Node nilnode;			/* MUST be at offset 0: {val=nil, key=nil, next=NULL}! */
   GCstr *inline_keys[8];	/* Inline keys[0..7] (NULL if slot >= nkeys) for O(1) poly JIT guard! */
   uint32_t str_bloom;		/* 32-bit bloom of keys[0..nkeys-1]. */
-  uint16_t id;			/* Shape ID (1 = empty root, 2..SJ_SHAPE_MAX_SHAPES-1). */
+  uint16_t id;			/* Shape ID. Empty roots use 1 + initial_hbits. */
   uint16_t parent_id;		/* Parent shape ID (0 for root). */
   uint8_t nkeys;		/* Number of string keys in this shape (0..56). */
   uint8_t hash_mask;		/* Power-of-2 minus 1 for slot_hash (0 when nkeys==0). */
@@ -661,6 +662,10 @@ typedef struct SJShape {
   GCstr **keys;			/* nkeys GCstr* (marked as GC roots in gc_mark_gcroot). */
   uint8_t *slot_hash;		/* Open-addressed sid & hash_mask -> slot+1 (0=empty). */
   SJShapeTrans *trans;		/* Outgoing key -> next_id transition table. */
+  uint8_t initial_hbits;          /* Declared TNEW capacity affects rehash order. */
+  uint8_t span;                   /* End of the occupied hash positions. */
+  uint8_t order[64];              /* Lua 5.1 node index -> slot, 0xff for holes. */
+  uint8_t rank[SJ_SHAPE_MAX_KEYS];  /* Inverse map for next(t, key). */
 } SJShape;
 
 LJ_STATIC_ASSERT(offsetof(SJShape, nilnode) == 0);
@@ -909,14 +914,10 @@ typedef struct SJTNewFB {
   uint8_t tpl_state;	/* 0=idle, 1=probing1, 2=probing2, 3=ready, 4=disabled. */
   uint8_t alloc_cnt;	/* Saturating allocation counter for template learning. */
   uint8_t h_lvl_votes[SJ_TNEW_FB_MAX_HBITS]; /* Distinct-table votes per hbits level (1..6). */
-#define SJ_FB_SHAPE_FROZEN	0x01u	/* R34A: shape_id frozen at LCP (longest common prefix). */
-  uint16_t shape_id;	/* R33A: learned LCP/terminal SJShape ID (0=none, 0xffff=disabled). */
-  uint8_t shape_cap_cls;/* R33A: learned colocated shape cap_cls (0..10). */
-  uint8_t shape_votes;	/* R33A: stability counter for shape_cap_cls / shape_id. */
-  uint8_t shape_diverge;/* R33A: distinct tables that unshaped/non-string (disable >= 2). */
-  uint8_t shape_cap_votes;/* R33A: quorum counter for post-convergence cap growth. */
-  uint8_t shape_flags;	/* R34A: SJ_FB_SHAPE_* flags (bit 0 = FROZEN at LCP). */
-  uint8_t shape_max_nkeys;/* R34A: max observed shaped nkeys for cap tracking. */
+  uint8_t shape_cap_cls;    /* Learned colocated slot capacity class. */
+  uint8_t shape_votes;      /* Distinct tables voting for a shaped allocation. */
+  uint8_t shape_diverge;    /* Two mixed tables retire shaping at this site. */
+  uint8_t shape_cap_votes;  /* Quorum for post-convergence capacity growth. */
 } SJTNewFB;
 LJ_STATIC_ASSERT(sizeof(SJTNewFB) == 32);
 #endif

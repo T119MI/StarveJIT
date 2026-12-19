@@ -31,6 +31,12 @@ struct lua_State;
 
 typedef void (*sj_dst_opt_log_fn)(const char *fmt, ...);
 
+/* Install verified Win64 DST Client engine optimizations matching full PE triple.
+   No-ops cleanly when !is_client, PE triple mismatch, or STARVEJIT_DST_ENGINE_OPT=0. */
+void sj_dst_opt_win64_install_pe(uintptr_t exe_base, uint32_t timestamp,
+                                 uint32_t size_of_image, uintptr_t entry_point,
+                                 int is_client, sj_dst_opt_log_fn log_fn);
+
 /* Install verified Win64 DST Client engine optimizations.
    No-ops cleanly when !is_client or STARVEJIT_DST_ENGINE_OPT=0. */
 void sj_dst_opt_win64_install(uintptr_t exe_base, int is_client,

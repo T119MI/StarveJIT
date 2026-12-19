@@ -1,8 +1,8 @@
 /*
 ** Standalone host C unit tests for StarveJIT Linux Server Engine Optimizations
 ** Round 11 (Opts 46-50):
-**   - Opt 46: Fast FlushPendingEntities (per-component-MT cache, heavy-frame
-**             pre-defer decision, fast cEntity::PostFlush skipping noop vtbl[9],
+**   - Opt 46: Fast FlushPendingEntities (per-component-MT cache,
+**             fast cEntity::PostFlush skipping noop vtbl[9],
 **             single-pass O(N) sorted pointer-vector compaction for Phase D)
 **   - Opt 47: Zero-churn EMWU (eventless NetVar dirty-event skip, SetPristine
 **             in_wall_queue=0 clear, O(1) pending-event check)
@@ -24,9 +24,10 @@
 #include <string.h>
 
 #include "sj_dst_opt_linux.h"
+#include "builds/active_meta.inc"
 
 /* =========================================================================
-** Test 1: Opt 46 — FlushPendingEntities (MT Cache, Heavy Pre-Defer,
+** Test 1: Opt 46 — FlushPendingEntities (MT Cache,
 **                  Fast PostFlush, & Batched Phase D Compaction)
 ** ========================================================================= */
 
@@ -109,18 +110,6 @@ static void test_opt46_flush_fast(void)
     sj_pw_mt_cache_store(&cache, &keys[1], 2u);
     assert(sj_pw_mt_cache_lookup(&cache, mt_a) == 0u);
     assert(sj_pw_mt_cache_lookup(&cache, &keys[1]) == 2u);
-  }
-
-  /* 46A: Heavy-frame pre-defer decision */
-  {
-    const uint64_t thr = 12000000ULL;
-    assert(sj_wake_should_predefer_heavy(0, 1, 0, 20000000ULL, thr) == 0);
-    assert(sj_wake_should_predefer_heavy(1, 0, 0, 20000000ULL, thr) == 0);
-    assert(sj_wake_should_predefer_heavy(1, 1, 1, 20000000ULL, thr) == 0);
-    assert(sj_wake_should_predefer_heavy(1, 1, 0, 20000000ULL, 0ULL) == 0);
-    assert(sj_wake_should_predefer_heavy(1, 1, 0, 11999999ULL, thr) == 0);
-    assert(sj_wake_should_predefer_heavy(1, 1, 0, 12000000ULL, thr) == 1);
-    assert(sj_wake_should_predefer_heavy(1, 1, 0, 25000000ULL, thr) == 1);
   }
 
   /* 46B: Fast cEntity::PostFlush skipping noop vtbl[9] */
@@ -584,7 +573,7 @@ static void test_opt50_spawn_c_direct(void)
   /* 50B: AnimState:Hide & Show inline sorted vector + dirty bit 0x80 */
   {
     uint8_t anim[0x100];
-    uint8_t m_anim[0x150];
+    uint8_t m_anim[0x1c0];
     MockHashedStr buf[6];
     const uint32_t hashes[6] = { 400u, 100u, 600u, 200u, 500u, 300u };
     const char *names[6] = { "h400", "h100", "h600", "h200", "h500", "h300" };
@@ -594,16 +583,16 @@ static void test_opt50_spawn_c_direct(void)
     memset(m_anim, 0, sizeof(m_anim));
     memset(buf, 0, sizeof(buf));
     *(void **)(anim + 0xf0) = m_anim;
-    *(MockHashedStr **)(m_anim + 0x130) = buf;
-    *(MockHashedStr **)(m_anim + 0x138) = buf;
-    *(MockHashedStr **)(m_anim + 0x140) = buf + 6;
+    *(MockHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_BEGIN) = buf;
+    *(MockHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_END)   = buf;
+    *(MockHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_CAP)   = buf + 6;
 
     for (i = 0; i < 6; i++) {
       *(uint32_t *)(anim + 0xa0) = 0u;
       assert(sj_anim_hide_inline(anim, hashes[i], names[i]) == 1);
       assert((*(uint32_t *)(anim + 0xa0) & 0x80u) == 0x80u);
     }
-    assert(*(MockHashedStr **)(m_anim + 0x138) == buf + 6);
+    assert(*(MockHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_END) == buf + 6);
     for (i = 0; i < 6; i++)
       assert(buf[i].hash == (uint32_t)((i + 1) * 100));
     assert(strcmp(buf[0].str, "h100") == 0);
@@ -616,13 +605,13 @@ static void test_opt50_spawn_c_direct(void)
 
     /* Realloc needed when end == cap: returns 0 without mutating vector */
     assert(sj_anim_hide_inline(anim, 700u, "h700") == 0);
-    assert(*(MockHashedStr **)(m_anim + 0x138) == buf + 6);
+    assert(*(MockHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_END) == buf + 6);
 
     /* Show absent hash: no-op, no dirty bit */
     *(uint32_t *)(anim + 0xa0) = 0u;
     sj_anim_show_inline(anim, 999u);
     assert(*(uint32_t *)(anim + 0xa0) == 0u);
-    assert(*(MockHashedStr **)(m_anim + 0x138) == buf + 6);
+    assert(*(MockHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_END) == buf + 6);
 
     /* Show first (100), middle (300), and last (600) */
     sj_anim_show_inline(anim, 100u);
@@ -634,7 +623,7 @@ static void test_opt50_spawn_c_direct(void)
     sj_anim_show_inline(anim, 600u);
     assert((*(uint32_t *)(anim + 0xa0) & 0x80u) == 0x80u);
 
-    assert(*(MockHashedStr **)(m_anim + 0x138) == buf + 3);
+    assert(*(MockHashedStr **)(m_anim + SJ_ANIM_LIN_OFF_HIDDEN_END) == buf + 3);
     assert(buf[0].hash == 200u && strcmp(buf[0].str, "h200") == 0);
     assert(buf[1].hash == 400u && strcmp(buf[1].str, "h400") == 0);
     assert(buf[2].hash == 500u && strcmp(buf[2].str, "h500") == 0);

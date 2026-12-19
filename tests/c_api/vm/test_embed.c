@@ -1138,7 +1138,6 @@ int main(int argc, char **argv)
       {"table", "foreachi"},
       {"table", "getn"},
       {"table", "remove"},
-      {"table", "move"},
     };
     size_t i;
     for (i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++) {
@@ -1261,7 +1260,7 @@ int main(int argc, char **argv)
       { "return 7e22",                    UINT64_C(0x44ada56a4b0835c0), UINT64_C(0x44ada56a4b0835bf) },
       { "return 3e-324",                  UINT64_C(0x0000000000000001), UINT64_C(0x0000000000000000) },
       { "return 2.2250738585072012e-308", UINT64_C(0x0010000000000000), UINT64_C(0x000fffffffffffff) },
-      { "return 0x1.fp3",                 UINT64_C(0x402f000000000000), UINT64_C(0x402f000000000000) },
+      { "return 0x1f",                    UINT64_C(0x403f000000000000), UINT64_C(0x403f000000000000) },
       { "return 999999999999999",         UINT64_C(0x430c6bf52633fff8), UINT64_C(0x430c6bf52633fff8) },
       { "return 42",                      UINT64_C(0x4045000000000000), UINT64_C(0x4045000000000000) },
       { "return .5",                      UINT64_C(0x3fe0000000000000), UINT64_C(0x3fe0000000000000) }
@@ -1305,15 +1304,69 @@ int main(int argc, char **argv)
       "  local a = tonumber(arr[1])\n"
       "  local b = tonumber(arr[2])\n"
       "  assert(a == 3e-324 and b == 1.3663645140947707e16)\n"
-      "end\n") == 0);
+      "end\n"
+      "assert(0x100000000 == 4294967295 and -0x1 == -1 and -0x100000000 == -4294967295)\n"
+      "assert(tonumber('-0x0') == 0 and 1 / tonumber('-0x0') == math.huge)\n"
+      "local hex = { '0x100000000', '-0x1', '-0x81', '-0x100000000', '0x' .. string.rep('f', 415), '-0x' .. string.rep('f', 415) }\n"
+      "local expected = { 4294967295, 4294967295, 4294967167, 1, 4294967295, 1 }\n"
+      "for i = 1, 512 do\n"
+      "  local k = (i % #hex) + 1\n"
+      "  assert(tonumber(hex[k]) == expected[k] and hex[k] + 0 == expected[k])\n"
+      "end\n"
+      "assert(tonumber('0x1.fp3') == nil and tonumber('0x1p0') == nil)\n"
+      "assert(loadstring('return 0x1p0') == nil)\n"
+      "assert(tonumber('inf') == nil and tonumber('+nan') == nil)\n"
+      "assert(string.format('%.0f', 2.5) == '3' and string.format('%.0f', -2.5) == '-3')\n"
+      "assert(string.format('%.1f', -1.25) == '-1.3' and string.format('%.1e', 1.25) == '1.3e+000')\n"
+      "assert(string.format('%.2g', 0.125) == '0.13' and string.format('%+07.0f', 123.5) == '+000124')\n"
+      "assert(tostring(-8e15) == '-8e+015' and string.format('%.0e', 1e5) == '1e+005')\n") == 0);
     lua_pushliteral(L, "1.3663645140947707e16");
     bits.d = lua_tonumber(L, -1);
     assert(bits.u == UINT64_C(0x43484581a57b497d));
     lua_pop(L, 1);
+    lua_pushliteral(L, "-0x1");
+    assert(lua_tonumber(L, -1) == 4294967295.0);
+    lua_pop(L, 1);
+    lua_pushliteral(L, "0x1p0");
+    assert(lua_isnumber(L, -1) == 0);
+    lua_pop(L, 1);
+
+    /* Built-in upvalue hiding in both C debug API and Lua debug.getinfo. */
+    {
+      lua_Debug ar;
+      const char *builtins[] = { "type", "random", "randomseed" };
+      size_t bi;
+      for (bi = 0; bi < sizeof(builtins) / sizeof(builtins[0]); bi++) {
+        if (bi == 0) {
+          lua_getglobal(L, builtins[bi]);
+        } else {
+          lua_getglobal(L, "math");
+          lua_getfield(L, -1, builtins[bi]);
+          lua_remove(L, -2);
+        }
+        assert(lua_getupvalue(L, -1, 1) == NULL);
+        lua_pushnil(L);
+        assert(lua_setupvalue(L, -2, 1) == NULL);
+        lua_pop(L, 1);
+        assert(lua_getinfo(L, ">u", &ar) == 1);
+        assert(ar.nups == 0);
+      }
+      lua_getglobal(L, "pairs");
+      assert(lua_getupvalue(L, -1, 1) != NULL);
+      assert(lua_isfunction(L, -1));
+      lua_pop(L, 1);
+      assert(lua_getinfo(L, ">u", &ar) == 1);
+      assert(ar.nups == 1);
+    }
 
     /* Disable again and confirm standard IEEE-754 is restored. */
     starvejit_set_msvcr90_strtod(L, 0);
     assert(starvejit_get_msvcr90_strtod(L) == 0);
+    assert(luaL_dostring(L,
+      "assert(tonumber('-0x1') == -1 and 0x100000000 == 4294967296)\n"
+      "assert(tonumber('0x1.fp3') == 15.5 and assert(loadstring('return 0x1p0'))() == 1)\n"
+      "assert(string.format('%.0f', 2.5) == '2' and string.format('%.1f', -1.25) == '-1.2')\n"
+      "assert(tonumber('inf') == math.huge and tostring(-8e15) == '-8e+15')\n") == 0);
     assert(luaL_loadstring(L, "return 1.3663645140947707e16") == 0);
     assert(lua_pcall(L, 0, 1, 0) == 0);
     bits.d = lua_tonumber(L, -1);

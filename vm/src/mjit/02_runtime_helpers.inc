@@ -153,7 +153,7 @@ static void mjit_h_tnew(lua_State *L, TValue *base, uint32_t ra,
   } else {
     uint32_t a = d & 0x7ffu;
     uint32_t h = d >> 11;
-    t = lj_tab_new(L, a == 0x7ffu ? 0x801u : a, h);
+    t = lj_tab_new_ctor(L, a == 0x7ffu ? 0x801u : a, h);
   }
   settabV(L, L->base + ra, t);
 }

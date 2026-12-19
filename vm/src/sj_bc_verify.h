@@ -308,7 +308,7 @@ static void sj_bc_verify_proto_impl(const GCproto *pt, const char *origin)
           }
           /* No jump may split an ITERC/ITERN+ITERL or MULTRES pair. */
           if (top == BC_ITERL || top == BC_IITERL || top == BC_JITERL ||
-              top == BC_TSETM || top == BC_CALLM || top == BC_CALLMT || top == BC_RETM) {
+              top == BC_FR2 || top == BC_TSETM || top == BC_CALLM || top == BC_CALLMT || top == BC_RETM) {
             snprintf(msg, sizeof(msg),
                      "op=%u jumps to %td directly onto paired op=%u",
                      (unsigned)op, tgt, (unsigned)top);
@@ -342,6 +342,11 @@ static void sj_bc_verify_proto_impl(const GCproto *pt, const char *origin)
       }
     }
 
+    if (op == BC_FR2 &&
+        (pc+1 >= n || (bc_op(bc[pc+1]) != BC_CALLM && bc_op(bc[pc+1]) != BC_CALLMT) ||
+         a != bc_a(bc[pc+1])+1u || d != bc_c(bc[pc+1])))
+      sj_bcv_fail(pt, origin, "UNPAIRED_FR2", pc, "FR2 requires a matching open call");
+
     /* 4. MULTRES consumer pairing (CALLM/CALLMT/TSETM/RETM). */
     if (op == BC_TSETM || op == BC_CALLM || op == BC_CALLMT || op == BC_RETM) {
       /* Walk back across MULTRES-preserving ops (UCLO, and in sj_luac51
@@ -356,7 +361,7 @@ static void sj_bc_verify_proto_impl(const GCproto *pt, const char *origin)
           ok_mr = 1;
           break;
         }
-        if (op == BC_RETM && pop == BC_UCLO) {
+        if (pop == BC_FR2 || (op == BC_RETM && pop == BC_UCLO)) {
           p--;
           continue;
         }

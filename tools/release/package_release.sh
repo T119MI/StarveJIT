@@ -13,6 +13,11 @@ if [[ -z "${VERSION#v}" ]]; then
     echo "Error: failed to parse version from $ROOT_DIR/workshop/modinfo.lua" >&2
     exit 1
 fi
+DST_BUILD="$(python3 -c 'import json,sys; cfg=json.load(open(sys.argv[1])); print(", ".join([cfg["active_build"], *cfg["compatibility_builds"]]))' "$ROOT_DIR/dst/builds/active_build.json")"
+if [[ -z "$DST_BUILD" ]]; then
+    echo "Error: failed to parse active_build from $ROOT_DIR/dst/builds/active_build.json" >&2
+    exit 1
+fi
 PGO_DIR=""
 OUT_DIR=""
 
@@ -61,6 +66,7 @@ fi
 WIN64_DLL="$ROOT_DIR/lib/win64/dbghelp.dll"
 source "$SCRIPT_DIR/stage_reporter.sh"
 check_windows_imports "$WIN64_DLL"
+python3 "$ROOT_DIR/tools/dst_build/cli.py" check-runtime --so "$LINUX_DST_SO" --dll "$WIN64_DLL"
 WIN64_EXE="$ROOT_DIR/bin/starvejit.exe"
 check_windows_imports "$WIN64_EXE"
 
@@ -99,7 +105,7 @@ StarveJIT ${VERSION} — Windows & Proton Installation Guide / 安装说明
 ========================================================================
 
 [中文说明]
-本安装包适用于《饥荒联机版》（Build 765779，64位）客户端与自建房：
+本安装包适用于《饥荒联机版》（Build ${DST_BUILD}，64位）客户端与自建房：
 
 1. Windows 客户端 / 自建房 / 专用服：
    - 安装：双击运行 install_windows.bat（支持自动识别自定义 Steam 库，未找到时可弹窗选择或拖入游戏目录）
@@ -115,7 +121,7 @@ StarveJIT ${VERSION} — Windows & Proton Installation Guide / 安装说明
 ------------------------------------------------------------------------
 
 [English]
-This archive targets Don't Starve Together (Build 765779, 64-bit):
+This archive targets Don't Starve Together (builds ${DST_BUILD}, 64-bit):
 
 1. Windows Client / Self-Hosted / Dedicated Server:
    - Install:   Double-click install_windows.bat (auto-detects custom Steam libraries or prompts for the DST folder)
@@ -168,7 +174,7 @@ StarveJIT ${VERSION} — Linux x64 Dedicated Server Guide / 专用服安装说�
 ========================================================================
 
 [中文说明]
-Linux x86-64《饥荒联机版》专用服务器（Build 765779，64位）：
+Linux x86-64《饥荒联机版》专用服务器（Build ${DST_BUILD}，64位）：
 - 运行 bash install_linux.sh --server 安装到 ~/.local/share/StarveJIT，卸载时加 --uninstall。SteamCMD 可加 --server-dir "专服目录"。
 - 使用封装脚本启动：./starvejit-dst-launch "<服务器可执行文件路径>" -cluster Cluster_1 -shard Master
 - 或设置环境变量：LD_PRELOAD="<本目录>/libstarvejit_dst.so" ./dontstarve_dedicated_server_nullrenderer_x64 ...
@@ -177,7 +183,7 @@ Linux x86-64《饥荒联机版》专用服务器（Build 765779，64位）：
 ------------------------------------------------------------------------
 
 [English]
-Linux x86-64 Don't Starve Together Dedicated Server (Build 765779, 64-bit):
+Linux x86-64 Don't Starve Together Dedicated Server (builds ${DST_BUILD}, 64-bit):
 - Run bash install_linux.sh --server to install in ~/.local/share/StarveJIT. Add --uninstall to remove. For SteamCMD use --server-dir "server directory".
 - Wrapper:    ./starvejit-dst-launch "<path-to-server-bin>" -cluster Cluster_1 -shard Master
 - LD_PRELOAD: LD_PRELOAD="<this-dir>/libstarvejit_dst.so" ./dontstarve_dedicated_server_nullrenderer_x64 ...

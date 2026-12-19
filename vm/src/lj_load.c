@@ -80,6 +80,8 @@ static TValue *cpparser(lua_State *L, lua_CFunction dummy, void *ud)
   return NULL;
 }
 
+static const char *reader_file(lua_State *L, void *ud, size_t *size);
+
 LUA_API int lua_loadx(lua_State *L, lua_Reader reader, void *data,
 		      const char *chunkname, const char *mode)
 {
@@ -102,6 +104,7 @@ LUA_API int lua_loadx(lua_State *L, lua_Reader reader, void *data,
   ls.chunkarg = chunkname ? chunkname : "?";
   ls.mode = mode;
 #ifdef STARVEJIT
+  ls.sj_file = reader == reader_file;
   ls.sj_l51_root = NULL;
   ls.sj_l51_tr = NULL;
   ls.sj_wide_jmps = NULL;

@@ -1206,6 +1206,7 @@ static void asm_fnew_imm_stub(ASMState *as, IRIns *ir, GCproto *pt, IRRef fnref)
 static void asm_tab_remove_shift_stub(ASMState *as, IRIns *ir, IRRef tabref, IRRef posref, IRRef lenref);
 static void asm_tab_isempty_stub(ASMState *as, IRIns *ir, IRRef tabref);
 static void asm_vm_next_stub(ASMState *as, IRIns *ir, IRRef tabref, IRRef idxref);
+static void asm_newref_tomb(ASMState *as, IRIns *ir);
 static void asm_newref_fast_stub(ASMState *as, IRIns *ir, ASMFunction stub_fn);
 #endif
 
@@ -1214,7 +1215,7 @@ static void asm_tnew(ASMState *as, IRIns *ir)
   const CCallInfo *ci = &lj_ir_callinfo[IRCALL_lj_tab_new1];
   IRRef args[2];
 #if defined(SJ_USE_SLAB) && LJ_GC64 && LJ_TARGET_X64
-  if (ir->op1 <= LJ_MAX_COLOSIZE && ir->op2 <= SJ_SLAB_MAX_HBITS) {
+  if (ir->op1 <= LJ_MAX_COLOSIZE && sj_tnew_hbits(ir->op2) <= SJ_SLAB_MAX_HBITS) {
     asm_tnew_stub(as, ir);
     return;
   }
@@ -1449,7 +1450,10 @@ static void asm_newref(ASMState *as, IRIns *ir)
       return;
     }
     if (kt == IRT_TAB || kt == IRT_UDATA || kt == IRT_FUNC) {
-      asm_newref_fast_stub(as, ir, lj_vm_newref_gc_fast);
+      if (irt_isguard(ir->t))
+        asm_newref_tomb(as, ir);
+      else
+        asm_newref_fast_stub(as, ir, lj_vm_newref_gc_fast);
       return;
     }
   }
@@ -2356,7 +2360,7 @@ static void asm_tail_link(ASMState *as)
     switch (bc_op(*pc)) {
     case BC_CALLM: case BC_CALLMT:
       mres -= (int32_t)(1 + LJ_FR2 + bc_a(*pc) + bc_c(*pc)); break;
-    case BC_RETM: mres -= (int32_t)(bc_a(*pc) + bc_d(*pc)); break;
+    case BC_FR2: case BC_RETM: mres -= (int32_t)(bc_a(*pc) + bc_d(*pc)); break;
     case BC_TSETM: mres -= (int32_t)bc_a(*pc); break;
     default: if (bc_op(*pc) < BC_FUNCF) mres = 0; break;
     }

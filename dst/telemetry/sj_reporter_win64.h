@@ -17,9 +17,10 @@
 #include "sj_telemetry.h"
 
 #ifndef SJ_ENGINE_VERSION
-#define SJ_ENGINE_VERSION "1.2.7"
+#define SJ_ENGINE_VERSION "1.2.8"
 #endif
 
+#include "../builds/active_meta.inc"
 #include "sj_win_crash.h"
 static HANDLE g_sj_telem_map = NULL;
 static HANDLE g_sj_telem_file = NULL;
@@ -222,7 +223,7 @@ static void sj_telemetry_init_win64(int client, int jit, int own_alloc, int auto
   sj_telemetry_copy_str(g_sj_telem->engine_version,
                         sizeof(g_sj_telem->engine_version), SJ_ENGINE_VERSION);
   sj_telemetry_copy_str(g_sj_telem->dst_build,
-                        sizeof(g_sj_telem->dst_build), "765779");
+                        sizeof(g_sj_telem->dst_build), SJ_DST_TARGET_BUILD_STR);
   sj_telemetry_copy_str(g_sj_telem->active_patches,
                         sizeof(g_sj_telem->active_patches), patches);
   {

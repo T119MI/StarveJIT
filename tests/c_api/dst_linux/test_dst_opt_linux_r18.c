@@ -221,7 +221,7 @@ static void test_phys_direct_action_decide(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* 4. Opt 61C: createProxy exact margin + O(1) swap-with-last cell erase     */
+/* 4. Opt 61C: createProxy exact margin + stable cell erase                  */
 /* ------------------------------------------------------------------------- */
 static void test_phys_and_empu_r18(void)
 {
@@ -240,51 +240,54 @@ static void test_phys_and_empu_r18(void)
     assert(fabsf(m_bad2 - 0.021f) < 1e-6f);
   }
 
-  /* 61C-2: O(1) swap-with-last SpatialHash cell erase */
+  /* 61C-2: stable SpatialHash cell erase preserving survivor scan order */
   {
     void *arr[5];
     void **end = arr;
     int a = 1, b = 2, c = 3, d = 4, e = 5, missing = 6;
 
     /* Empty / NULL safety */
-    assert(sj_sh_cell_swap_erase(NULL, &end, &a) == 0);
-    assert(sj_sh_cell_swap_erase(arr, NULL, &a) == 0);
-    assert(sj_sh_cell_swap_erase(arr, &end, &a) == 0);
+    assert(sj_sh_cell_erase(NULL, &end, &a) == 0);
+    assert(sj_sh_cell_erase(arr, NULL, &a) == 0);
+    assert(sj_sh_cell_erase(arr, &end, &a) == 0);
     assert(end == arr);
 
     /* 1-element erase */
     arr[0] = &a; end = arr + 1;
-    assert(sj_sh_cell_swap_erase(arr, &end, &missing) == 0);
+    assert(sj_sh_cell_erase(arr, &end, &missing) == 0);
     assert(end == arr + 1 && arr[0] == &a);
-    assert(sj_sh_cell_swap_erase(arr, &end, &a) == 1);
+    assert(sj_sh_cell_erase(arr, &end, &a) == 1);
     assert(end == arr);
 
-    /* Multi-element: head, middle, tail, missing */
+    /* 4-entity counterexample: moving entity 1 away must leave 2, 3, 4 */
+    arr[0] = &a; arr[1] = &b; arr[2] = &c; arr[3] = &d;
+    end = arr + 4;
+    assert(sj_sh_cell_erase(arr, &end, &a) == 1);
+    assert(end == arr + 3 && arr[0] == &b && arr[1] == &c && arr[2] == &d);
+
+    /* Multi-element: head, tail, middle, missing */
     arr[0] = &a; arr[1] = &b; arr[2] = &c; arr[3] = &d; arr[4] = &e;
     end = arr + 5;
 
-    /* Erase head (&a) -> swapped with tail (&e) */
-    assert(sj_sh_cell_swap_erase(arr, &end, &a) == 1);
-    assert(end == arr + 4 && arr[0] == &e && arr[1] == &b && arr[2] == &c && arr[3] == &d);
+    assert(sj_sh_cell_erase(arr, &end, &a) == 1);
+    assert(end == arr + 4 && arr[0] == &b && arr[1] == &c && arr[2] == &d && arr[3] == &e);
 
-    /* Erase tail (&d) -> no overwrite, just shrink */
-    assert(sj_sh_cell_swap_erase(arr, &end, &d) == 1);
-    assert(end == arr + 3 && arr[0] == &e && arr[1] == &b && arr[2] == &c);
+    assert(sj_sh_cell_erase(arr, &end, &d) == 1);
+    assert(end == arr + 3 && arr[0] == &b && arr[1] == &c && arr[2] == &e);
 
-    /* Erase middle (&b) -> swapped with &c */
-    assert(sj_sh_cell_swap_erase(arr, &end, &b) == 1);
-    assert(end == arr + 2 && arr[0] == &e && arr[1] == &c);
+    assert(sj_sh_cell_erase(arr, &end, &b) == 1);
+    assert(end == arr + 2 && arr[0] == &c && arr[1] == &e);
 
     /* Duplicate erase of already-removed &b -> 0 */
-    assert(sj_sh_cell_swap_erase(arr, &end, &b) == 0);
+    assert(sj_sh_cell_erase(arr, &end, &b) == 0);
     assert(end == arr + 2);
 
     /* Drain remaining to 0 */
-    assert(sj_sh_cell_swap_erase(arr, &end, &e) == 1);
+    assert(sj_sh_cell_erase(arr, &end, &e) == 1);
     assert(end == arr + 1 && arr[0] == &c);
-    assert(sj_sh_cell_swap_erase(arr, &end, &c) == 1);
+    assert(sj_sh_cell_erase(arr, &end, &c) == 1);
     assert(end == arr);
-    assert(sj_sh_cell_swap_erase(arr, &end, &c) == 0);
+    assert(sj_sh_cell_erase(arr, &end, &c) == 0);
   }
 
   printf("  [PASS] test_phys_and_empu_r18\n");

@@ -1,6 +1,6 @@
 # Real-DST Transparent C-Level Oracle Tracer
 
-StarveJIT includes an isolated, C-level differential tracing and forensics suite for **Don't Starve Together Build `765779`** (Linux Dedicated Server + Win64 Client & Dedicated Server) that compares **real untouched Klei PUC-Rio Lua 5.1.4** against **StarveJIT (`JIT=OFF` and `JIT=ON`)** with **zero impact on production release binaries**.
+StarveJIT includes an isolated, C-level differential tracing and forensics suite for **all enabled 64-bit DST builds** (Linux Dedicated Server + Win64 Client & Dedicated Server) that compares **real untouched Klei PUC-Rio Lua 5.1.4** against **StarveJIT (`JIT=OFF` and `JIT=ON`)** with **zero impact on production release binaries**.
 
 ## Architecture & Guarantees
 
@@ -15,11 +15,11 @@ StarveJIT includes an isolated, C-level differential tracing and forensics suite
 Build Linux and Win64 targets sequentially (never run `make dst-trace` and `make dst-trace-win64` in parallel — see `AGENTS.md` Footgun #1):
 
 ```bash
-# Linux Dedicated Server (Build 765779)
+# Linux Dedicated Server
 make dst-oracle        # -> build/libdst_oracle.so (standalone, zero libstarvejit dep)
 make dst-trace         # -> build/libstarvejit_dst_trace.so
 
-# Windows x86-64 Client & Dedicated Server (Build 765779)
+# Windows x86-64 Client & Dedicated Server
 make dst-oracle-win64  # -> build/win64/dbghelp_oracle.dll (zero MinGW DLL imports)
 make dst-trace-win64   # -> build/win64/dbghelp_trace.dll  (zero MinGW DLL imports)
 ```
@@ -50,6 +50,8 @@ python3 tools/oracle_run.py --mode 2way --lua "assert(1+1==2)"
 # Generate Win64 Client/Server differential plan (for native Windows / winvm)
 python3 tools/oracle_run.py --platform win64 --win64-target client --out-dir /tmp/oracle_win64
 ```
+
+Linux discovery prefers the installed games in [release order](../dst/builds/active_build.json). Set `DST_LINUX_DIR` or pass `--dst-dir` to pin an installation for a controlled comparison.
 
 ## Manual Usage
 

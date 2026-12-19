@@ -209,7 +209,8 @@ typedef enum SJDirectArgKind {
   SJ_DARG_OPT_STR_PTR,    /* Optional Lua string -> const char *, or nil/absent -> NULL. */
   SJ_DARG_TAB_PTR,        /* Lua table -> GCtab * (passed as void *). */
   SJ_DARG_OPT_UDATA_THIS, /* Optional Lua ud matching MT/len/tag -> C++ this, or nil/absent -> NULL. */
-  SJ_DARG_OPT_TAB_PTR     /* Optional Lua table -> GCtab *, or nil/false/absent -> NULL. */
+  SJ_DARG_OPT_TAB_PTR,    /* Optional Lua table -> GCtab *, or nil/false/absent -> NULL. */
+  SJ_DARG_TRAILING_STR    /* String when present, NULL only for an omitted argument. */
 } SJDirectArgKind;
 
 typedef enum SJDirectRetKind {

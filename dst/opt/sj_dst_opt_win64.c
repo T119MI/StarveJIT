@@ -1,6 +1,6 @@
 /*
-** StarveJIT Win64 DST Client C++ Engine Optimizations (Build 765779)
-** (dontstarve_steam_x64.exe — client-only NetPace, BloomCull, GLES2 hooks)
+** StarveJIT Win64 DST Client C++ Engine Optimizations
+** (dontstarve_steam_x64.exe — client-only NetPace, BloomCull, GLES2, optional mesh caching)
 **
 ** Single-TU unity driver including ordered modular .inc slices under
 ** dst/opt/win64_client/. Relative include paths resolve against dst/opt/ whether

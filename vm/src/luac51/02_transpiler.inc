@@ -315,6 +315,7 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
   uint8_t *mr_chain_member = NULL;
   int32_t *mr_chain_next = NULL;
   uint32_t max_shift = 0;
+  int compact = 0;
   uint32_t max_reg = p->maxstacksize;
   uint32_t extra_fr2_reg = 0;
   GCproto *pt;
@@ -575,8 +576,17 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
   if (extra_fr2_reg > max_reg)
     max_reg = extra_fr2_reg;
   if (max_reg < 2) max_reg = 2;
-  if (max_shift > 0)
-    max_reg += max_shift + 1;
+  if (max_shift > 0) {
+    if (max_reg + max_shift + 1 <= LJ_MAX_SLOTS) {
+      max_reg += max_shift + 1;
+    } else {
+      /* Only the active callee needs an FR2 link. Keep the 5.1 layout
+      ** between open calls in chains too deep to pre-align all at once. */
+      compact = 1;
+      memset(mr_shift, 0, p->sizecode * sizeof(*mr_shift));
+      if (max_reg < p->maxstacksize+1u) max_reg = p->maxstacksize+1u;
+    }
+  }
   if (max_reg > LJ_MAX_SLOTS)
     tr_error(T, "register overflow in Lua 5.1 bytecode");
   T->tmp0 = max_reg;
@@ -734,7 +744,8 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
       uint32_t asize = na ? (na + 1u) : 0u;
       uint32_t hbits = hsize2hbits(nh);
       if (asize > 0x7ffu) asize = 0x7ffu;
-      if (hbits > 31u) hbits = 31u;
+      if (hbits > LJ_MAX_HBITS) tr_error(T, "table overflow in Lua 5.1 bytecode");
+      if (nh == 1) hbits = SJ_TNEW_SINGLE;
       tr_emit(T, BCINS_AD(BC_TNEW, a, asize | (hbits << 11)), line);
       break;
     }
@@ -923,7 +934,7 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
           while (cur >= 0) {
             uint32_t cins = p->code[cur];
             uint32_t cop = L51_GET_OP(cins);
-            if ((cop == L51_OP_CALL || cop == L51_OP_TAILCALL) && L51_GET_B(cins) == 0) {
+            if (!compact && (cop == L51_OP_CALL || cop == L51_OP_TAILCALL) && L51_GET_B(cins) == 0) {
               uint32_t ca = L51_GET_A(cins);
               uint32_t csh = mr_shift[cur];
               uint32_t cdst = ca + csh;
@@ -971,7 +982,9 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
         /* B == 0: MULTRES arguments starting at M = mr_prod_reg[pc51]. */
         int32_t m = mr_prod_reg[pc51];
         uint32_t nfixed = (m > (int32_t)a) ? (uint32_t)(m - (int32_t)a - 1) : 0u;
-        if (!mr_chain_member[pc51]) {
+        if (compact && mr_chain_member[pc51]) {
+          tr_emit(T, BCINS_AD(BC_FR2, a+1, nfixed), line);
+        } else if (!mr_chain_member[pc51]) {
           uint32_t k;
           for (k = nfixed; k >= 1; k--)
             tr_emit(T, BCINS_AD(BC_MOV, dst + LJ_FR2 + k, a + k), line);
@@ -1203,7 +1216,7 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
         while (cur >= 0) {
           uint32_t cins = p->code[cur];
           uint32_t cop = L51_GET_OP(cins);
-          if ((cop == L51_OP_CALL || cop == L51_OP_TAILCALL) && L51_GET_B(cins) == 0) {
+          if (!compact && (cop == L51_OP_CALL || cop == L51_OP_TAILCALL) && L51_GET_B(cins) == 0) {
             uint32_t ca = L51_GET_A(cins);
             uint32_t csh = mr_shift[cur];
             uint32_t cdst = ca + csh;

@@ -390,26 +390,18 @@ do
   end
   for i = 1, 300 do assert(neg_self_fn(5) == 120) end
 
-  -- 2-hop backward goto soundness test (loaded via loadstring so lua5.1 luac isn't used on goto)
-  local neg_goto2 = assert(loadstring([[
-    return function()
-      local x = 0
-      local f
-      local step = 0
-      ::L1::
+  -- A back edge must keep the previously captured local live across writes.
+  local function neg_backedge()
+    local x, f, step = 0, nil, 0
+    while true do
       x = step + 100
-      if step > 0 then goto L3 end
-      ::L2::
-      if step == 0 then
-        f = function() return x end
-        step = 5
-        goto L1
-      end
-      ::L3::
-      return f()
+      if step > 0 then break end
+      f = function() return x end
+      step = 5
     end
-  ]]))()
-  for i = 1, 300 do assert(neg_goto2() == 105) end
+    return f()
+  end
+  for i = 1, 300 do assert(neg_backedge() == 105) end
 
   -- B4.3: Loop-safe PROTO_UV_PRECLOSE vs shared outer/sibling GCupval identity:
   -- Per-iteration immutable loop-body local (with pre-existing lower open upvalue on y)

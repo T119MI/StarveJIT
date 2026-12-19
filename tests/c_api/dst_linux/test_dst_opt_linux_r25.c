@@ -17,22 +17,23 @@
 #include <string.h>
 
 #include "sj_dst_opt_linux.h"
+#include "builds/active_linux_rvas.inc"
 
 #define MOCK_PIE_BASE          0x0000555555554000ULL
 
-/* Build 765779 verified component vtable RVAs & TypeIDs */
-#define RVA_VTBL_NETWORK       0x51edf0UL
-#define RVA_VTBL_TRANSFORM     0x518fe0UL
-#define RVA_VTBL_ANIMSTATE     0x516a98UL
-#define RVA_VTBL_SOUNDEMITTER  0x5177c8UL
-#define RVA_VTBL_PHYSICS       0x518408UL
-#define RVA_VTBL_FOLLOWER      0x517060UL
-#define RVA_VTBL_MINIMAP       0x517388UL
-#define RVA_VTBL_LIGHT         0x518708UL
-#define RVA_VTBL_DYNSHADOW     0x51e8b0UL
-#define RVA_VTBL_NET7148       0x517148UL
-#define RVA_VTBL_NET7BF8       0x517bf8UL
-#define RVA_VTBL_NET6C28       0x516c28UL
+/* Active build verified component vtable RVAs & TypeIDs */
+#define RVA_VTBL_NETWORK       DST_OFF_NETCOMP_VTBL
+#define RVA_VTBL_TRANSFORM     DST_OFF_VTBL_COMP_TRANSFORM
+#define RVA_VTBL_ANIMSTATE     DST_OFF_VTBL_COMP_ANIMSTATE
+#define RVA_VTBL_SOUNDEMITTER  DST_OFF_VTBL_COMP_SOUNDEMITTER
+#define RVA_VTBL_PHYSICS       DST_OFF_VTBL_COMP_PHYSICS
+#define RVA_VTBL_FOLLOWER      DST_OFF_VTBL_COMP_FOLLOWER
+#define RVA_VTBL_MINIMAP       DST_OFF_VTBL_COMP_MINIMAP
+#define RVA_VTBL_LIGHT         DST_OFF_VTBL_COMP_LIGHT
+#define RVA_VTBL_DYNSHADOW     DST_OFF_VTBL_COMP_DYNSHADOW
+#define RVA_VTBL_NET7148       DST_OFF_VTBL_COMP_NET7148
+#define RVA_VTBL_NET7BF8       DST_OFF_VTBL_COMP_NET7BF8
+#define RVA_VTBL_NET6C28       DST_OFF_VTBL_COMP_NET6C28
 
 static void test_opt68a_vtable_to_tid(void)
 {

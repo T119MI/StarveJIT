@@ -1,6 +1,6 @@
 -- StarveJIT Edge-Case & Regression Test Suite
 -- Covers empty/corrupt inputs, PR-2 boundary limits (200 locals, 160 upvals),
--- stripped string.dump(fn, true), require() on .luac, debug.getlocal/setlocal
+-- stripped starvejit.dump(fn, true), require() on .luac, debug.getlocal/setlocal
 -- with tail calls, and dynamic float hash key JIT regression (asm_href DIV).
 
 -- 1. Empty source & empty chunk
@@ -30,7 +30,7 @@ do
   end
 end
 
--- 3. string.dump(fn, true) stripped dump round-trip
+-- 3. starvejit.dump(fn, true) stripped dump round-trip
 do
   local function compute(a, b)
     local x = a * 3 + b
@@ -39,7 +39,7 @@ do
     return y
   end
   local d_full = string.dump(compute, false)
-  local d_strip = string.dump(compute, true)
+  local d_strip = starvejit.dump(compute, true)
   assert(string.sub(d_strip, 1, 5) == "\27LuaQ")
   assert(#d_strip <= #d_full)
   local fn_s = assert(loadstring(d_strip))
@@ -1177,6 +1177,14 @@ do
     r, n = string.gsub("ababa", "a", function(m) return m:upper() end, 2)
     assert(r == "AbAba" and n == 2)
 
+    -- A protected call must catch each error across the C callback frame.
+    local function fail() error("callback failed", 0) end
+    local function replace() string.gsub("a", "a", fail) end
+    for i = 1, 3 do
+      local ok, err = pcall(replace)
+      assert(not ok and err == "callback failed", "lost callback error on attempt " .. i)
+    end
+
     -- Magic single chars must NOT use literal fast path
     r, n = string.gsub("abc", ".", "x")
     assert(r == "xxx" and n == 3)
@@ -1202,7 +1210,7 @@ do
     assert(t[100] == "x" and t[101] == "101")
   end
 
-  -- 10. Regression: string.dump(fn, true) preserves fixed prefix of { "A", f() } on .luac protos
+  -- 10. Regression: starvejit.dump(fn, true) preserves fixed prefix of { "A", f() } on .luac protos
   do
     _G.__sj_tsetm_prefix_h = function() return nil, "B", nil, "D", nil end
     local function fn()
@@ -1215,7 +1223,7 @@ do
     end
     check_fn(fn)
     check_fn(assert(loadstring(string.dump(fn, false))))
-    check_fn(assert(loadstring(string.dump(fn, true))))
+    check_fn(assert(loadstring(starvejit.dump(fn, true))))
     _G.__sj_tsetm_prefix_h = nil
   end
 
@@ -1261,7 +1269,7 @@ do
       local dumped = assert(string.dump(fn), label .. " string.dump failed")
       local fn_rt = assert(loadstring(dumped, "=" .. label .. "_rt"))
       verifier(fn_rt, label .. " [dump]")
-      local dumped_s = assert(string.dump(fn, true), label .. " string.dump(strip) failed")
+      local dumped_s = assert(starvejit.dump(fn, true), label .. " string.dump(strip) failed")
       local fn_rts = assert(loadstring(dumped_s, "=" .. label .. "_rts"))
       verifier(fn_rts, label .. " [strip]")
     end

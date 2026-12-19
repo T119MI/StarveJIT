@@ -45,8 +45,8 @@ LJLIB_ASM(string_byte)		LJLIB_REC(string_range 0)
 {
   GCstr *s = lj_lib_checkstr(L, 1);
   int32_t len = (int32_t)s->len;
-  int32_t start = lj_lib_optint(L, 2, 1);
-  int32_t stop = lj_lib_optint(L, 3, start);
+  lua_Integer start = luaL_optinteger(L, 2, 1);
+  lua_Integer stop = luaL_optinteger(L, 3, start);
   int32_t n, i;
   const unsigned char *p;
   if (stop < 0) stop += len+1;
@@ -70,7 +70,7 @@ LJLIB_ASM(string_char)		LJLIB_REC(.)
   int i, nargs = (int)(L->top - L->base);
   char *buf = lj_buf_tmp(L, (MSize)nargs);
   for (i = 1; i <= nargs; i++) {
-    int32_t k = lj_lib_checkint(L, i);
+    int32_t k = (int32_t)lj_num2i64(lj_lib_checknum(L, i));
     if (!checku8(k))
       lj_err_arg(L, i, LJ_ERR_BADVAL);
     buf[i-1] = (char)k;
@@ -81,25 +81,24 @@ LJLIB_ASM(string_char)		LJLIB_REC(.)
 
 LJLIB_ASM(string_sub)		LJLIB_REC(string_range 1)
 {
-  lj_lib_checkstr(L, 1);
-  lj_lib_checkint(L, 2);
-  setintV(L->base+2, lj_lib_optint(L, 3, -1));
-  return FFH_RETRY;
+  GCstr *s = lj_lib_checkstr(L, 1);
+  lua_Integer start = luaL_checkinteger(L, 2);
+  lua_Integer stop = luaL_optinteger(L, 3, -1);
+  if (start < 0) start += (lua_Integer)s->len + 1;
+  if (stop < 0) stop += (lua_Integer)s->len + 1;
+  if (start < 1) start = 1;
+  if (stop > (lua_Integer)s->len) stop = s->len;
+  s = start <= stop ? lj_str_new(L, strdata(s)+start-1, (MSize)(stop-start+1)) :
+                      &G(L)->strempty;
+  setstrV(L, L->base-1-LJ_FR2, s);
+  return FFH_RES(1);
 }
 
 LJLIB_CF(string_rep)		LJLIB_REC(.)
 {
   GCstr *s = lj_lib_checkstr(L, 1);
-  int32_t rep = lj_lib_checkint(L, 2);
-  GCstr *sep = lj_lib_optstr(L, 3);
+  int32_t rep = (int32_t)lj_num2i64(lj_lib_checknum(L, 2));
   SBuf *sb = lj_buf_tmp_(L);
-  if (sep && rep > 1) {
-    GCstr *s2 = lj_buf_cat2str(L, sep, s);
-    lj_buf_reset(sb);
-    lj_buf_putstr(sb, s);
-    s = s2;
-    rep--;
-  }
   sb = lj_buf_putstr_rep(sb, s, rep);
   setstrV(L, L->top-1, lj_buf_str(L, sb));
   lj_gc_check(L);
@@ -123,36 +122,21 @@ static int writer_buf(lua_State *L, const void *p, size_t size, void *sb)
   return 0;
 }
 
-LJLIB_CF(string_dump)
+int sj_lib_dump(lua_State *L, int strip)
 {
   GCproto *pt = lj_lib_checkLproto(L, 1, 1);
-  uint32_t flags = 0;
-  SBuf *sb;
-  TValue *o = L->base+1;
-  if (o < L->top) {
-    if (tvisstr(o)) {
-      const char *mode = strVdata(o);
-      char c;
-      while ((c = *mode++)) {
-	if (c == 's') flags |= BCDUMP_F_STRIP;
-	if (c == 'd') flags |= BCDUMP_F_DETERMINISTIC;
-      }
-    } else if (tvistruecond(o)) {
-      flags |= BCDUMP_F_STRIP;
-    }
-  }
-  sb = lj_buf_tmp_(L);  /* Assumes lj_bcwrite() doesn't use tmpbuf. */
+  SBuf *sb = lj_buf_tmp_(L);
   L->top = L->base+1;
-#ifdef STARVEJIT
-  if (!pt || pt->firstline == ~(BCLine)0 || sj_luac51_dump(L, pt, writer_buf, sb, !!(flags & BCDUMP_F_STRIP)))
+  if (!pt || pt->firstline == ~(BCLine)0 || sj_luac51_dump(L, pt, writer_buf, sb, strip))
     lj_err_caller(L, LJ_ERR_STRDUMP);
-#else
-  if (!pt || lj_bcwrite(L, pt, writer_buf, sb, flags))
-    lj_err_caller(L, LJ_ERR_STRDUMP);
-#endif
   setstrV(L, L->top-1, lj_buf_str(L, sb));
   lj_gc_check(L);
   return 1;
+}
+
+LJLIB_CF(string_dump)
+{
+  return sj_lib_dump(L, 0);  /* Lua 5.1 ignores all extra arguments. */
 }
 
 /* ------------------------------------------------------------------------ */
@@ -216,7 +200,7 @@ static const char *classend(MatchState *ms, const char *p)
 }
 
 static const unsigned char match_class_map[32] = {
-  0,LJ_CHAR_ALPHA,0,LJ_CHAR_CNTRL,LJ_CHAR_DIGIT,0,0,LJ_CHAR_GRAPH,0,0,0,0,
+  0,LJ_CHAR_ALPHA,0,LJ_CHAR_CNTRL,LJ_CHAR_DIGIT,0,0,0,0,0,0,0,
   LJ_CHAR_LOWER,0,0,0,LJ_CHAR_PUNCT,0,0,LJ_CHAR_SPACE,0,
   LJ_CHAR_UPPER,0,LJ_CHAR_ALNUM,LJ_CHAR_XDIGIT,0,0,0,0,0,0,0
 };

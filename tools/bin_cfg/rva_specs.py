@@ -12,6 +12,7 @@ from .c_parser import (
     c_sig_to_abi_slots,
     extract_struct_offsets_from_c,
     extract_typedefs_in_text,
+    parse_c_int_macros,
     strip_c_comments_and_strings,
     strip_c_comments_keep_strings,
 )
@@ -88,8 +89,15 @@ def parse_win64_rvas(rvas_h: str) -> Dict[str, Tuple[int, int]]:
                     out[fname] = int(m_num.group(0), 0)
         return out
 
-    srv_map = parse_init_table("g_sj_win64_rvas_srv_765779")
-    cli_map = parse_init_table("g_sj_win64_rvas_cli_765779")
+    def find_var(prefix: str) -> str:
+        if re.search(rf"static const SjWin64EngineRvas\s+{prefix}_active\s*=", clean):
+            return f"{prefix}_active"
+        m_any = re.search(rf"static const SjWin64EngineRvas\s+({prefix}_\w+)\s*=", clean)
+        assert m_any, f"Could not find {prefix}_* in rvas header"
+        return m_any.group(1)
+
+    srv_map = parse_init_table(find_var("g_sj_win64_rvas_srv"))
+    cli_map = parse_init_table(find_var("g_sj_win64_rvas_cli"))
     combined: Dict[str, Tuple[int, int]] = {}
     for k in srv_map:
         combined[k] = (srv_map[k], cli_map[k])
@@ -175,6 +183,7 @@ def analyze_c_guard_for_wrapper(
     wrapper_name: str,
     target_rva_token: str,
     all_funcs: Dict[str, CFuncDef],
+    macro_offsets: Optional[Dict[str, int]] = None,
 ) -> Tuple[bool, Set[int], List[str], bool]:
     """
     Determine whether `wrapper_name` has a non-trivial pre-call Lua-reentry bailout
@@ -210,12 +219,12 @@ def analyze_c_guard_for_wrapper(
     dist_guard_pat = re.compile(r"\bdx\s*\*\s*dx\b|\bdist_?sq\b")
 
     # Collect offsets from wrapper's pre_body first
-    all_guard_offsets |= extract_struct_offsets_from_c(pre_body)
+    all_guard_offsets |= extract_struct_offsets_from_c(pre_body, macro_offsets)
 
     # Check direct statements in pre_body for non-trivial `return -1` or `return 0`
     # Look for guard helper calls OR direct field checks gating return -1 / return dec
     guard_name_pat = re.compile(
-        r"(?:^|_)(safe|nonreentrant|decide|leaf|waker|guard|check|should_be_active|plat_children)(?:_|$)",
+        r"(?:^|_)(safe|nonreentrant|decide|leaf|waker|guard|check|should_be_active|plat_children|related_empty)(?:_|$)",
         re.I,
     )
 
@@ -225,7 +234,7 @@ def analyze_c_guard_for_wrapper(
         if not cf:
             continue
         scan_txt = pre_body if cur == wrapper_name else cf.body
-        all_guard_offsets |= extract_struct_offsets_from_c(scan_txt)
+        all_guard_offsets |= extract_struct_offsets_from_c(scan_txt, macro_offsets)
         if dist_guard_pat.search(scan_txt):
             has_float_dist = True
 
@@ -284,6 +293,7 @@ def parse_win64_specs_and_calls(
     Returns (specs, engine_calls, nofpr_wrapper_to_methods).
     """
     clean_keep = strip_c_comments_keep_strings(win_c)
+    win_macro_offs = parse_c_int_macros(win_c)
     specs: List[DirectBridgeSpec] = []
     wrapper_to_methods: Dict[str, List[str]] = collections.defaultdict(list)
     nofpr_wrappers: Dict[str, List[str]] = collections.defaultdict(list)
@@ -419,7 +429,9 @@ def parse_win64_specs_and_calls(
                 is_dis = bool(meths) and all(
                     s.disabled for s in specs if f"{s.class_name}:{s.method_name}" in meths
                 )
-                has_g, g_offs, g_hlp, has_fdist = analyze_c_guard_for_wrapper(owner, rva_field, all_funcs)
+                has_g, g_offs, g_hlp, has_fdist = analyze_c_guard_for_wrapper(
+                    owner, rva_field, all_funcs, win_macro_offs
+                )
                 engine_calls.append(
                     EngineCallSite(
                         platform="win64",
@@ -457,6 +469,7 @@ def parse_linux_specs_and_calls(
     Parse ALL Linux SjDirectSpec arrays + manual registrations + engine calls in Direct-Bridge wrappers.
     """
     clean_keep = strip_c_comments_keep_strings(lin_c)
+    lin_macro_offs = parse_c_int_macros(lin_c)
     specs: List[DirectBridgeSpec] = []
     wrapper_to_methods: Dict[str, List[str]] = collections.defaultdict(list)
     nofpr_wrappers: Dict[str, List[str]] = collections.defaultdict(list)
@@ -614,7 +627,9 @@ def parse_linux_specs_and_calls(
                     continue
                 seen_sites.add(key)
                 meths = wrapper_to_methods.get(owner, [])
-                has_g, g_offs, g_hlp, has_fdist = analyze_c_guard_for_wrapper(owner, rva_macro, all_funcs)
+                has_g, g_offs, g_hlp, has_fdist = analyze_c_guard_for_wrapper(
+                    owner, rva_macro, all_funcs, lin_macro_offs
+                )
                 engine_calls.append(
                     EngineCallSite(
                         platform="linux",

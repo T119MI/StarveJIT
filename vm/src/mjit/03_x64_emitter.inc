@@ -78,7 +78,7 @@ LJ_STATIC_ASSERT(GG_DISP2HOT >= -128 && GG_DISP2HOT + (int32_t)HOTCOUNT_PCMASK <
 #define OFS_TAB_FREETOP_OFS ((int32_t)offsetof(GCtab, sj_freetop_ofs))
 #define OFS_TAB_BLOOM	((int32_t)offsetof(GCtab, sj_str_bloom))
 
-#define OFS_SHAPE_NKEYS	((int32_t)offsetof(SJShape, nkeys))
+#define OFS_SHAPE_SPAN	((int32_t)offsetof(SJShape, span))
 #define OFS_SHAPE_HMASK	((int32_t)offsetof(SJShape, hash_mask))
 #define OFS_SHAPE_KEYS	((int32_t)offsetof(SJShape, keys))
 #define OFS_SHAPE_SLOTHASH ((int32_t)offsetof(SJShape, slot_hash))

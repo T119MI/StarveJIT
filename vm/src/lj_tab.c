@@ -15,6 +15,9 @@
 #include "lj_tab.h"
 #ifdef STARVEJIT
 #include "lj_dispatch.h"
+#if LJ_TARGET_X64
+#include <emmintrin.h>
+#endif
 #include "lj_frame.h"
 #include "lj_meta.h"
 #include "lj_state.h"
@@ -297,12 +300,21 @@ GCtab *lj_tab_new(lua_State *L, uint32_t asize, uint32_t hbits)
 }
 
 #ifdef STARVEJIT
+GCtab *lj_tab_new_ctor(lua_State *L, uint32_t asize, uint32_t hbits)
+{
+  GCtab *t = lj_tab_new(L, asize, sj_tnew_hbits(hbits));
+#if LJ_GC64
+  if (hbits == SJ_TNEW_SINGLE) t->sj_freetop_ofs = 0;
+#endif
+  return t;
+}
+
 /* An empty constructor starts at the nil node regardless of the backing
 ** storage. tab_grow_reserved initializes slots upon their first logical use. */
 GCtab *lj_tab_new_reserved(lua_State *L, uint32_t hbits)
 {
 #if LJ_GC64
-  if (hbits != 0 && hbits <= SJ_TAB_COLO_HASH_MAX && G(L)->sj_no_shape) {
+  if (hbits != 0 && hbits <= SJ_TAB_COLO_HASH_MAX) {
     GCtab *t = newtab(L, 0, hbits);
     t->hmask = 0;
     setmref(t->node, &G(L)->nilnode);
@@ -341,6 +353,107 @@ static LJ_AINLINE int sj_str_is_fast_mm(global_State *g, const GCstr *s)
       return 1;
   }
   return 0;
+}
+
+/* Direct rehash insertion for guaranteed-unique string keys into a fresh hash part. */
+static LJ_AINLINE int tab_rehash_insert_str(GCtab *t, cTValue *key, cTValue *val)
+{
+  uint32_t hmask = t->hmask;
+  Node *nodebase, *n;
+  if (LJ_UNLIKELY(hmask == 0))
+    return 0;
+  nodebase = noderef(t->node);
+  n = &nodebase[strV(key)->sid & hmask];
+  if (LJ_LIKELY(tvisnil(&n->val))) {
+    n->key.u64 = key->u64;
+    n->val.u64 = val->u64;
+#if LJ_GC64
+    sj_tab_bloom_add(t, strV(key));
+#endif
+    return 1;
+  } else {
+    Node *collide, *freenode = getfreetop(t, nodebase);
+    do {
+      if (LJ_UNLIKELY(freenode == nodebase))
+        return 0;
+    } while (!tvisnil(&(--freenode)->key));
+    setfreetop(t, nodebase, freenode);
+    collide = hashkey(t, &n->key);
+    if (collide != n) {
+      while (noderef(collide->next) != n)
+        collide = nextnode(collide);
+      setmref(collide->next, freenode);
+      freenode->val = n->val;
+      freenode->key = n->key;
+      freenode->next = n->next;
+      setmref(n->next, NULL);
+      n->key.u64 = key->u64;
+      n->val.u64 = val->u64;
+    } else {
+      setmrefr(freenode->next, n->next);
+      setmref(n->next, freenode);
+      freenode->key.u64 = key->u64;
+      freenode->val.u64 = val->u64;
+    }
+#if LJ_GC64
+    sj_tab_bloom_add(t, strV(key));
+#endif
+    return 1;
+  }
+}
+
+static uint32_t sj_shape_hbits(const SJShape *sh)
+{
+  uint32_t hb = hsize2hbits(sh->nkeys);
+  return hb > sh->initial_hbits ? hb : sh->initial_hbits;
+}
+
+/* Shape slots are stable across field additions, while Lua 5.1 walks
+** physical hash positions. Recreate only the final growth step: reinsert
+** the last full ancestor in reverse hash order, then add the new fields.
+** During construction the values are just slot indices. */
+static void sj_shape_layout(global_State *g, const SJShape *sh, GCtab *t, Node *node)
+{
+  const SJShape *prev = sh;
+  uint32_t i, n = sh->nkeys, size = 1u << sj_shape_hbits(sh);
+  uint32_t split = n > 2 && n > (1u << sh->initial_hbits) ? size/2 : 0;
+  while (prev->nkeys > split && split)
+    prev = G2GG(g)->sj_shapes[prev->parent_id];
+  setmref(t->node, node);
+  t->hmask = size - 1;
+  setfreetop(t, node, node+size);
+  t->sj_str_bloom = 0;
+  clearhpart(t);
+  for (i = 0; i < n; i++) {
+    uint32_t slot = i < split ? prev->order[split-i-1] : i;
+    TValue key, val;
+    int ok;
+    key.u64 = ((uint64_t)LJ_TSTR << 47) | (uintptr_t)sh->keys[slot];
+    val.u64 = slot;
+    ok = tab_rehash_insert_str(t, &key, &val);
+    lj_assertG(ok, "shape layout overflow");
+    UNUSED(ok);
+  }
+  if (n == 1 && !sh->initial_hbits) t->sj_freetop_ofs = 0;
+}
+
+static void sj_shape_order(global_State *g, SJShape *sh)
+{
+  GCtab layout;
+  Node node[64];
+  uint32_t i;
+  LJ_STATIC_ASSERT(SJ_SHAPE_MAX_KEYS <= 64);
+  sj_shape_layout(g, sh, &layout, node);
+  /* Keep the cursor a physical node index even across unshaping in GC. */
+  memset(sh->order, 0xff, sizeof(sh->order));
+  for (i = 0; i <= layout.hmask; i++) {
+    if (!tvisnil(&node[i].val)) {
+      uint8_t slot = (uint8_t)node[i].val.u64;
+      sh->rank[slot] = (uint8_t)i;
+      sh->order[i] = slot;
+      sh->span = (uint8_t)(i+1);
+    }
+  }
 }
 
 static SJShape *sj_shape_alloc_node(global_State *g, uint16_t parent_id,
@@ -399,6 +512,8 @@ static SJShape *sj_shape_alloc_node(global_State *g, uint16_t parent_id,
   sh->id = id;
   sh->parent_id = parent_id;
   sh->nkeys = nkeys;
+  sh->initial_hbits = parent_id ? GG->sj_shapes[parent_id]->initial_hbits : (uint8_t)(id-1);
+  if (nkeys) sj_shape_order(g, sh);
   sh->str_bloom = bloom;
   sh->flags = flags;
   GG->sj_shapes[id] = sh;
@@ -408,9 +523,11 @@ static SJShape *sj_shape_alloc_node(global_State *g, uint16_t parent_id,
 static SJShape *sj_shape_get_root(global_State *g)
 {
   GG_State *GG = G2GG(g);
-  if (LJ_LIKELY(GG->sj_shape_count >= 1u && GG->sj_shapes[1] != NULL))
-    return GG->sj_shapes[1];
-  return sj_shape_alloc_node(g, 0, 0, NULL, 0, 0);
+  /* An empty {} and a record literal can acquire identical keys yet
+  ** traverse in different orders. Reserve root IDs 1..5 by initial hbits. */
+  while (GG->sj_shape_count <= SJ_SHAPE_MAX_HBITS)
+    if (!sj_shape_alloc_node(g, 0, 0, NULL, 0, 0)) return NULL;
+  return GG->sj_shapes[1];
 }
 
 void sj_shape_freeall(global_State *g)
@@ -469,12 +586,9 @@ static LJ_AINLINE uint32_t sj_shape_max_trans(uint8_t nkeys)
   return SJ_SHAPE_MAX_TRANS;
 }
 
-static SJShape *sj_shape_transition(global_State *g, SJShape *sh, GCstr *key)
+SJShape *sj_shape_find_transition(global_State *g, const SJShape *sh, const GCstr *key)
 {
   GG_State *GG = G2GG(g);
-  uint32_t max_tr;
-  if (LJ_UNLIKELY(sh->dict_only || sh->nkeys >= SJ_SHAPE_MAX_KEYS))
-    return NULL;
   if (sh->trans_cap > 0) {
     uint32_t mask = (uint32_t)sh->trans_cap - 1u;
     uint32_t idx = key->sid & mask;
@@ -484,6 +598,17 @@ static SJShape *sj_shape_transition(global_State *g, SJShape *sh, GCstr *key)
       idx = (idx + 1u) & mask;
     }
   }
+  return NULL;
+}
+
+static SJShape *sj_shape_transition(global_State *g, SJShape *sh, GCstr *key)
+{
+  SJShape *known;
+  uint32_t max_tr;
+  if (LJ_UNLIKELY(sh->dict_only || sh->nkeys >= SJ_SHAPE_MAX_KEYS))
+    return NULL;
+  known = sj_shape_find_transition(g, sh, key);
+  if (known) return known;
   max_tr = sj_shape_max_trans(sh->nkeys);
   if (sh->ntrans >= max_tr) {
     sh->dict_only = 1u;
@@ -533,7 +658,7 @@ static SJShape *sj_shape_transition(global_State *g, SJShape *sh, GCstr *key)
   }
 }
 
-GCtab *sj_tab_new_shaped(lua_State *L, uint32_t cap_cls, uint16_t shape_id)
+static GCtab *sj_tab_new_shaped(lua_State *L, uint32_t cap_cls, uint32_t initial_hbits)
 {
   global_State *g = G(L);
   GG_State *GG = G2GG(g);
@@ -544,14 +669,9 @@ GCtab *sj_tab_new_shaped(lua_State *L, uint32_t cap_cls, uint16_t shape_id)
   TValue *slots;
   if (cap_cls >= SJ_SHAPE_NCAPCLS)
     cap_cls = SJ_SHAPE_NCAPCLS - 1u;
-  if (shape_id >= 1u && shape_id <= GG->sj_shape_count && GG->sj_shapes[shape_id])
-    sh = GG->sj_shapes[shape_id];
-  else
-    sh = sj_shape_get_root(g);
-  if (LJ_UNLIKELY(!sh))
-    return lj_tab_new(L, 0, 0);
-  if (sj_shape_caps[cap_cls] < sh->nkeys)
-    cap_cls = sj_shape_cap_to_cls(sh->nkeys);
+  if (LJ_UNLIKELY(!sj_shape_get_root(g)))
+    return lj_tab_new(L, 0, initial_hbits);
+  sh = GG->sj_shapes[initial_hbits + 1];
   cap = sj_shape_caps[cap_cls];
   totalsz = (GCSize)sizetabcoloshape(cap_cls);
 #ifdef SJ_USE_SLAB
@@ -571,10 +691,9 @@ GCtab *sj_tab_new_shaped(lua_State *L, uint32_t cap_cls, uint16_t shape_id)
     t = (GCtab *)lj_mem_newgco_t(L, totalsz, SJ_PROF_ALLOC_TAB);
   }
   t->gct = ~LJ_TTAB;
-  t->nomm = (sh->flags & SJ_SHAPE_F_HAS_MM) ? 0 : SJ_TAB_NOMM_INIT;
+  t->nomm = SJ_TAB_NOMM_INIT;
   t->colo = (int8_t)(SJ_TAB_COLO_SHAPE | cap_cls);
-  t->sj_fb_slot = (sh->nkeys > 0 && !(sh->flags & SJ_SHAPE_F_OOP_MARKED))
-                    ? (uint16_t)SJ_TAB_UNMARKED_OOP : 0;
+  t->sj_fb_slot = SJ_TAB_UNMARKED_OOP;  /* Includes inlined shape transitions. */
   t->sj_fb_gen = 0;
   t->sj_fb_voted = 0;
   slots = (TValue *)((char *)t + sizeof(GCtab));
@@ -599,215 +718,96 @@ static LJ_AINLINE void sj_tab_ever_mt_on_str(global_State *g, GCtab *t, const GC
   }
 }
 
-static void sj_tab_shape_vote_fb(global_State *g, GCtab *t, const SJShape *next, int disable)
+/* Feedback predicts storage only. A missing field is observable through
+** next(), even when every recorded instance so far has had the field. */
+static void sj_tab_shape_vote_fb(global_State *g, GCtab *t, const SJShape *next)
 {
-  uint32_t raw_slot = t->sj_fb_slot & SJ_TAB_FB_SLOT_MASK;
+  uint32_t slot = t->sj_fb_slot & SJ_TAB_FB_SLOT_MASK, need;
+  uint8_t vote = t->sj_fb_voted & 7u;
   SJTNewFB *fb;
-  uint8_t flags, voted_a, voted_s;
-  if (raw_slot == 0 || !g->sj_tnew_fb)
-    return;
-  fb = &g->sj_tnew_fb[raw_slot - 1u];
-  if (fb->gen != t->sj_fb_gen)
-    return;
-  if (fb->shape_id == 0xffffu)
-    return;
-  flags = (uint8_t)(t->sj_fb_voted & SJ_TAB_FB_VOTED_FLAGS);
-  voted_a = (uint8_t)((t->sj_fb_voted >> 4) & 0x03u);
-  voted_s = (uint8_t)(t->sj_fb_voted & 0x07u);
-  if (disable) {
-    /* Disable shaping ONLY on non-string key, array growth, nkeys > 56, or dict_only (>= 2 tables). */
-    if (voted_s < 4u) {
-      t->sj_fb_voted = (uint8_t)(flags | (voted_a << 4) | 4u);
+  if (!slot || !g->sj_tnew_fb) return;
+  fb = &g->sj_tnew_fb[slot-1];
+  if (fb->gen != t->sj_fb_gen || fb->shape_diverge >= 2u) return;
+  if (!next) {
+    if (vote < 4u) {
+      t->sj_fb_voted = (uint8_t)((t->sj_fb_voted & ~7u) | 4u);
       if (++fb->shape_diverge >= 2u) {
-        fb->shape_id = 0xffffu;
         fb->shape_votes = 0;
-        if (fb->hbits > 0 && fb->tpl_state == 0)
-          fb->tpl_state = 4u;
+        if (fb->tpl_state == 0) fb->tpl_state = 4u;
       }
     }
     return;
   }
-  if (!next)
-    return;
-  if (next->nkeys > fb->shape_max_nkeys)
-    fb->shape_max_nkeys = next->nkeys;
-  /* R34A LCP (Longest Common Prefix) shaping:
-  ** On key-order divergence, walk parent_id to Lowest Common Ancestor (LCA >= 1)
-  ** and freeze shape_id there instead of banning the site! Keep tracking p75 cap_cls. */
-  if (fb->shape_id <= 1u) {
-    if (!(fb->shape_flags & SJ_FB_SHAPE_FROZEN)) {
-      fb->shape_id = next->id;
-      {
-        uint32_t need_cls = sj_shape_cap_to_cls(next->nkeys);
-        if (need_cls > fb->shape_cap_cls)
-          fb->shape_cap_cls = (uint8_t)need_cls;
-      }
-    } else {
-      uint32_t need_cls = sj_shape_cap_to_cls(next->nkeys);
-      if (need_cls > fb->shape_cap_cls && voted_s < 2u) {
-        voted_s = 2u;
-        t->sj_fb_voted = (uint8_t)(flags | (voted_a << 4) | voted_s);
-        if (++fb->shape_cap_votes >= 4u) {
-          fb->shape_cap_cls = (uint8_t)need_cls;
-          fb->shape_cap_votes = 0;
-        }
-      }
-    }
-  } else if (next->id == fb->shape_id) {
-    /* Exact match along learned chain. */
-  } else if (next->parent_id == fb->shape_id) {
-    uint32_t need_cls = sj_shape_cap_to_cls(next->nkeys);
-    if (!(fb->shape_flags & SJ_FB_SHAPE_FROZEN)) {
-      if (fb->shape_votes < 4u) {
-        fb->shape_id = next->id;
-        if (need_cls > fb->shape_cap_cls)
-          fb->shape_cap_cls = (uint8_t)need_cls;
-      } else if (need_cls <= fb->shape_cap_cls) {
-        fb->shape_id = next->id;
-      } else if (voted_s < 2u) {
-        voted_s = 2u;
-        t->sj_fb_voted = (uint8_t)(flags | (voted_a << 4) | voted_s);
-        if (++fb->shape_cap_votes >= 4u) {
-          fb->shape_cap_cls = (uint8_t)need_cls;
-          fb->shape_cap_votes = 0;
-          fb->shape_id = next->id;
-        }
-      }
-    } else if (need_cls > fb->shape_cap_cls && voted_s < 2u) {
-      voted_s = 2u;
-      t->sj_fb_voted = (uint8_t)(flags | (voted_a << 4) | voted_s);
+  if (!vote) {
+    vote = 1;
+    if (fb->shape_votes < 255u) fb->shape_votes++;
+  }
+  need = sj_shape_cap_to_cls(next->nkeys);
+  if (need > fb->shape_cap_cls) {
+    if (fb->shape_votes <= 4u) {
+      fb->shape_cap_cls = (uint8_t)need;
+    } else if (vote < 2u) {
+      vote = 2;
       if (++fb->shape_cap_votes >= 4u) {
-        fb->shape_cap_cls = (uint8_t)need_cls;
+        fb->shape_cap_cls = (uint8_t)need;
         fb->shape_cap_votes = 0;
       }
     }
-  } else {
-    GG_State *GG = G2GG(g);
-    const SJShape *cur = (fb->shape_id <= GG->sj_shape_count && GG->sj_shapes)
-                         ? GG->sj_shapes[fb->shape_id] : NULL;
-    int is_prefix = (cur != NULL && next->nkeys < cur->nkeys &&
-                     (cur->str_bloom & next->str_bloom) == next->str_bloom &&
-                     cur->keys[next->nkeys - 1u] == next->keys[next->nkeys - 1u]);
-    if (!is_prefix) {
-      uint16_t a = fb->shape_id, b = next->id;
-      while (a != b && a > 1u && b > 1u) {
-        const SJShape *sa = (a <= GG->sj_shape_count) ? GG->sj_shapes[a] : NULL;
-        const SJShape *sb = (b <= GG->sj_shape_count) ? GG->sj_shapes[b] : NULL;
-        if (!sa || !sb) { a = 1u; break; }
-        if (sa->nkeys > sb->nkeys) a = sa->parent_id;
-        else if (sb->nkeys > sa->nkeys) b = sb->parent_id;
-        else { a = sa->parent_id; b = sb->parent_id; }
-      }
-      if (a != b) a = 1u;
-      fb->shape_id = a;
-      fb->shape_flags |= (uint8_t)SJ_FB_SHAPE_FROZEN;
-      {
-        uint32_t need_cls = sj_shape_cap_to_cls(next->nkeys);
-        if (need_cls > fb->shape_cap_cls && voted_s < 2u) {
-          voted_s = 2u;
-          t->sj_fb_voted = (uint8_t)(flags | (voted_a << 4) | voted_s);
-          if (++fb->shape_cap_votes >= 4u) {
-            fb->shape_cap_cls = (uint8_t)need_cls;
-            fb->shape_cap_votes = 0;
-          }
-        }
-      }
-    }
   }
-  if (voted_s == 0) {
-    voted_s = 1u;
-    if (fb->shape_votes < 255u)
-      fb->shape_votes++;
-    t->sj_fb_voted = (uint8_t)(flags | (voted_a << 4) | voted_s);
-  }
+  t->sj_fb_voted = (uint8_t)((t->sj_fb_voted & ~7u) | vote);
 }
 
 static LJ_AINLINE void sj_check_invalidate_udmt(global_State *g, const GCtab *t);
 static LJ_AINLINE void sj_check_invalidate_prop_env(global_State *g, const GCtab *t, const GCstr *s);
 
-void sj_tab_unshape(lua_State *L, GCtab *t)
+/* Preserve hash positions and tombstones when switching from dense
+** string slots to the ordinary mixed representation. */
+static void sj_shape_restore(lua_State *L, GCtab *t, Node *node)
 {
   global_State *g = G(L);
-  SJShape *sh;
-  TValue *old_slots;
-  uint32_t nk, old_cap, live = 0, i;
-  int was_colo;
-  if (!sj_tab_is_shaped(t))
-    return;
-  sh = sj_tab_shape(t);
-  old_slots = tvref(t->array);
-  nk = sh->nkeys;
-  old_cap = sj_shape_caps[sj_tab_shape_capcls(t)];
-  was_colo = sj_tab_shape_is_colo(t);
-  for (i = 0; i < nk; i++) {
-    if (!tvisnil(&old_slots[i]))
-      live++;
-  }
-  if (live == 0) {
+  SJShape *sh = sj_tab_shape(t);
+  TValue *slots = tvref(t->array);
+  uint32_t cap = sj_shape_caps[sj_tab_shape_capcls(t)];
+  int colocated = sj_tab_shape_is_colo(t);
+  if (node) {
+    uint32_t i;
+    sj_shape_layout(g, sh, t, node);
+    for (i = 0; i <= t->hmask; i++)
+      if (!tvisnil(&node[i].val))
+        node[i].val = slots[node[i].val.u64];
+  } else {
     setmref(t->node, &g->nilnode);
-    t->hmask = 0;
-    t->asize = 0;
     t->sj_freetop_ofs = 0;
     t->sj_str_bloom = 0;
-    setmref(t->array, NULL);
-    if (was_colo)
-      t->colo = (int8_t)(t->colo | (int8_t)0x80);
-    else if (old_slots)
-      lj_mem_freevec(g, old_slots, old_cap, TValue);
-    return;
   }
-  {
-    uint32_t hbits = hsize2hbits(live);
-    uint32_t hsize = 1u << hbits;
-    Node *newnode = lj_mem_newvec_t(L, hsize, Node, SJ_PROF_ALLOC_TAB_DATA);
-    setmref(t->node, newnode);
-    t->hmask = hsize - 1u;
-    setfreetop(t, newnode, &newnode[hsize]);
-    t->sj_str_bloom = 0;
-    setmref(t->array, NULL);
-    t->asize = 0;
-    if (was_colo)
-      t->colo = (int8_t)(t->colo | (int8_t)0x80);
-    clearhpart(t);
-    for (i = 0; i < nk; i++) {
-      if (!tvisnil(&old_slots[i])) {
-        TValue ktv;
-        setstrV(L, &ktv, sh->keys[i]);
-        {
-          Node *dn = &newnode[sh->keys[i]->sid & t->hmask];
-          if (!tvisnil(&dn->val)) {
-            Node *collide, *freenode = getfreetop(t, newnode);
-            do {
-              lj_assertL(freenode != newnode, "unshape overflow");
-            } while (!tvisnil(&(--freenode)->key));
-            setfreetop(t, newnode, freenode);
-            collide = hashkey(t, &dn->key);
-            if (collide != dn) {
-              while (noderef(collide->next) != dn)
-                collide = nextnode(collide);
-              setmref(collide->next, freenode);
-              freenode->val = dn->val;
-              freenode->key = dn->key;
-              freenode->next = dn->next;
-              setmref(dn->next, NULL);
-              setnilV(&dn->val);
-            } else {
-              setmrefr(freenode->next, dn->next);
-              setmref(dn->next, freenode);
-              dn = freenode;
-            }
-          }
-          dn->key.u64 = ktv.u64;
-          dn->val = old_slots[i];
-          t->sj_str_bloom |= (1u << (sh->keys[i]->sid & 31u));
-        }
-      }
-    }
-    if (!was_colo && old_slots)
-      lj_mem_freevec(g, old_slots, old_cap, TValue);
-  }
+  setmref(t->array, NULL);
+  t->nomm = 0;
+  if (colocated)
+    t->colo = (int8_t)(t->colo | (int8_t)0x80);
+  else if (slots)
+    lj_mem_freevec(g, slots, cap, TValue);
   sj_check_invalidate_udmt(g, t);
   sj_tab_check_mt2_write(g, t);
+}
+
+void sj_tab_unshape(lua_State *L, GCtab *t)
+{
+  if (sj_tab_is_shaped(t)) {
+    uint32_t hbits = sj_shape_hbits(sj_tab_shape(t));
+    Node *node = hbits ? lj_mem_newvec_t(L, 1u << hbits, Node,
+                                     SJ_PROF_ALLOC_TAB_DATA) : NULL;
+    sj_shape_restore(L, t, node);
+  }
+}
+
+/* Adding a new key after a deletion can recycle a tombstone. Such a
+** transition depends on values, so it cannot use the shared shape alone. */
+static int sj_shape_has_hole(GCtab *t, uint32_t n)
+{
+  uint32_t i;
+  for (i = 0; i < n; i++)
+    if (tvisnil(arrayslot(t, i))) return 1;
+  return 0;
 }
 
 static int sj_tab_try_promote_empty_to_shape(lua_State *L, GCtab *t, const GCstr *key)
@@ -833,7 +833,7 @@ static int sj_tab_try_promote_empty_to_shape(lua_State *L, GCtab *t, const GCstr
       return 0;
     {
       SJTNewFB *fb = &g->sj_tnew_fb[raw_slot - 1u];
-      if (fb->gen != t->sj_fb_gen || fb->shape_id == 0xffffu || fb->asize_idx != 0)
+      if (fb->gen != t->sj_fb_gen || fb->shape_diverge >= 2u || fb->asize_idx != 0)
         return 0;
     }
   }
@@ -855,7 +855,7 @@ static int sj_tab_try_promote_empty_to_shape(lua_State *L, GCtab *t, const GCstr
   t->sj_str_bloom = next->str_bloom;
   t->nomm = 0;
   lj_gc_objbarriert(L, t, (GCstr *)key);
-  sj_tab_shape_vote_fb(g, t, next, 0);
+  sj_tab_shape_vote_fb(g, t, next);
   return 1;
 }
 
@@ -874,8 +874,9 @@ TValue *sj_tab_shape_setstr(lua_State *L, GCtab *t, const GCstr *key)
     t->nomm = 0;
     return &tvref(t->array)[slot];
   }
-  if (LJ_UNLIKELY(sh->dict_only || sh->nkeys >= SJ_SHAPE_MAX_KEYS)) {
-    sj_tab_shape_vote_fb(g, t, NULL, 1);
+  if (LJ_UNLIKELY(sh->dict_only || sh->nkeys >= SJ_SHAPE_MAX_KEYS ||
+                  sj_shape_has_hole(t, sh->nkeys))) {
+    sj_tab_shape_vote_fb(g, t, NULL);
     sj_tab_unshape(L, t);
     return lj_tab_setstr(L, t, key);
   }
@@ -883,7 +884,7 @@ TValue *sj_tab_shape_setstr(lua_State *L, GCtab *t, const GCstr *key)
     SJShape *next = sj_shape_transition(g, sh, (GCstr *)key);
     uint32_t cur_cls, cur_cap;
     if (LJ_UNLIKELY(!next)) {
-      sj_tab_shape_vote_fb(g, t, NULL, 1);
+      sj_tab_shape_vote_fb(g, t, NULL);
       sj_tab_unshape(L, t);
       return lj_tab_setstr(L, t, key);
     }
@@ -913,7 +914,7 @@ TValue *sj_tab_shape_setstr(lua_State *L, GCtab *t, const GCstr *key)
     t->sj_str_bloom = next->str_bloom;
     t->nomm = 0;
     lj_gc_objbarriert(L, t, (GCstr *)key);
-    sj_tab_shape_vote_fb(g, t, next, 0);
+    sj_tab_shape_vote_fb(g, t, next);
     {
       uint32_t ns = (uint32_t)next->nkeys - 1u;
       TValue *tv = &tvref(t->array)[ns];
@@ -924,95 +925,26 @@ TValue *sj_tab_shape_setstr(lua_State *L, GCtab *t, const GCstr *key)
 }
 
 /* Non-throwing helpers for Tier-2 JIT IR_NEWREF (return NULL ONLY on OOM!). */
-static int sj_tab_unshape_nothrow(lua_State *L, GCtab *t)
+int sj_tab_unshape_nothrow(lua_State *L, GCtab *t)
 {
   global_State *g = G(L);
-  SJShape *sh;
-  TValue *old_slots;
-  uint32_t nk, old_cap, live = 0, i;
-  int was_colo;
-  if (!sj_tab_is_shaped(t))
-    return 1;
-  sh = sj_tab_shape(t);
-  old_slots = tvref(t->array);
-  nk = sh->nkeys;
-  old_cap = sj_shape_caps[sj_tab_shape_capcls(t)];
-  was_colo = sj_tab_shape_is_colo(t);
-  for (i = 0; i < nk; i++) {
-    if (!tvisnil(&old_slots[i]))
-      live++;
-  }
-  if (live == 0) {
-    setmref(t->node, &g->nilnode);
-    t->hmask = 0;
-    t->asize = 0;
-    t->sj_freetop_ofs = 0;
-    t->sj_str_bloom = 0;
-    setmref(t->array, NULL);
-    if (was_colo)
-      t->colo = (int8_t)(t->colo | (int8_t)0x80);
-    else if (old_slots)
-      lj_mem_freevec(g, old_slots, old_cap, TValue);
-  } else {
-    uint32_t hbits = hsize2hbits(live);
-    uint32_t hsize = 1u << hbits;
-    GCSize nsz = (GCSize)hsize * (GCSize)sizeof(Node);
-    Node *node;
+  Node *node = NULL;
+  uint32_t hbits;
+  if (!sj_tab_is_shaped(t)) return 1;
+  hbits = sj_shape_hbits(sj_tab_shape(t));
+  if (hbits) {
+    GCSize nsz = (GCSize)(1u << hbits) * (GCSize)sizeof(Node);
 #ifdef SJ_USE_SLAB
     if (hbits <= SJ_SLAB_MAX_HBITS)
       node = (Node *)sj_slab_alloc_nothrow(g, nsz);
     else
 #endif
       node = (Node *)g->allocf(g->allocd, NULL, 0, nsz);
-    if (LJ_UNLIKELY(!node))
-      return 0;
+    if (LJ_UNLIKELY(!node)) return 0;
     g->gc.total += nsz;
-    setmref(t->node, node);
-    t->hmask = hsize - 1u;
-    t->asize = 0;
-    setfreetop(t, node, &node[hsize]);
-    t->sj_str_bloom = 0;
-    setmref(t->array, NULL);
-    if (was_colo)
-      t->colo = (int8_t)(t->colo | (int8_t)0x80);
-    clearhpart(t);
-    t->nomm = 0;
     sj_prof_on_alloc(L, (size_t)nsz, SJ_PROF_ALLOC_TAB_DATA);
-    for (i = 0; i < nk; i++) {
-      if (!tvisnil(&old_slots[i])) {
-        TValue ktv;
-        setstrV(L, &ktv, sh->keys[i]);
-        {
-          Node *dn = &node[sh->keys[i]->sid & t->hmask];
-          if (!tvisnil(&dn->val)) {
-            Node *collide, *freenode = getfreetop(t, node);
-            do { lj_assertL(freenode != node, "unshape_nothrow hash full"); }
-            while (!tvisnil(&(--freenode)->key));
-            setfreetop(t, node, freenode);
-            collide = hashkey(t, &dn->key);
-            if (collide != dn) {
-              while (noderef(collide->next) != dn) collide = nextnode(collide);
-              setmref(collide->next, freenode);
-              *freenode = *dn;
-              setmref(dn->next, NULL);
-              setnilV(&dn->val);
-            } else {
-              setmrefr(freenode->next, dn->next);
-              setmref(dn->next, freenode);
-              dn = freenode;
-            }
-          }
-          dn->key.u64 = ktv.u64;
-          dn->val = old_slots[i];
-          t->sj_str_bloom |= (1u << (sh->keys[i]->sid & 31u));
-        }
-      }
-    }
-    if (!was_colo && old_slots)
-      lj_mem_freevec(g, old_slots, old_cap, TValue);
   }
-  sj_check_invalidate_udmt(g, t);
-  sj_tab_check_mt2_write(g, t);
+  sj_shape_restore(L, t, node);
   return 1;
 }
 
@@ -1039,7 +971,7 @@ static int sj_tab_try_promote_empty_to_shape_nothrow(lua_State *L, GCtab *t, con
       return 0;
     {
       SJTNewFB *fb = &g->sj_tnew_fb[raw_slot - 1u];
-      if (fb->gen != t->sj_fb_gen || fb->shape_id == 0xffffu || fb->asize_idx != 0)
+      if (fb->gen != t->sj_fb_gen || fb->shape_diverge >= 2u || fb->asize_idx != 0)
         return 0;
     }
   }
@@ -1068,7 +1000,7 @@ static int sj_tab_try_promote_empty_to_shape_nothrow(lua_State *L, GCtab *t, con
   t->sj_str_bloom = next->str_bloom;
   t->nomm = 0;
   lj_gc_objbarriert(L, t, (GCstr *)key);
-  sj_tab_shape_vote_fb(g, t, next, 0);
+  sj_tab_shape_vote_fb(g, t, next);
   return 1;
 }
 
@@ -1087,8 +1019,9 @@ static TValue *sj_tab_shape_setstr_nothrow(lua_State *L, GCtab *t, const GCstr *
     t->nomm = 0;
     return &tvref(t->array)[slot];
   }
-  if (LJ_UNLIKELY(sh->dict_only || sh->nkeys >= SJ_SHAPE_MAX_KEYS)) {
-    sj_tab_shape_vote_fb(g, t, NULL, 1);
+  if (LJ_UNLIKELY(sh->dict_only || sh->nkeys >= SJ_SHAPE_MAX_KEYS ||
+                  sj_shape_has_hole(t, sh->nkeys))) {
+    sj_tab_shape_vote_fb(g, t, NULL);
     if (!sj_tab_unshape_nothrow(L, t)) return NULL;
     return lj_tab_newkey_str_slow(L, t, (GCstr *)key);
   }
@@ -1096,7 +1029,7 @@ static TValue *sj_tab_shape_setstr_nothrow(lua_State *L, GCtab *t, const GCstr *
     SJShape *next = sj_shape_transition(g, sh, (GCstr *)key);
     uint32_t cur_cls, cur_cap;
     if (LJ_UNLIKELY(!next)) {
-      sj_tab_shape_vote_fb(g, t, NULL, 1);
+      sj_tab_shape_vote_fb(g, t, NULL);
       if (!sj_tab_unshape_nothrow(L, t)) return NULL;
       return lj_tab_newkey_str_slow(L, t, (GCstr *)key);
     }
@@ -1135,7 +1068,7 @@ static TValue *sj_tab_shape_setstr_nothrow(lua_State *L, GCtab *t, const GCstr *
     t->sj_str_bloom = next->str_bloom;
     t->nomm = 0;
     lj_gc_objbarriert(L, t, (GCstr *)key);
-    sj_tab_shape_vote_fb(g, t, next, 0);
+    sj_tab_shape_vote_fb(g, t, next);
     {
       uint32_t ns = (uint32_t)next->nkeys - 1u;
       TValue *tv = &tvref(t->array)[ns];
@@ -1450,10 +1383,11 @@ GCtab *lj_tab_new_fb_jit(lua_State *L, GCfunc *fn, const BCIns *pc)
   global_State *g = G(L);
   SJTNewFB *fb;
   uint64_t key, tag;
-  uint32_t slot, asize, hbits, pcoffs = 0u;
+  uint32_t slot, hbits, pcoffs = 0u;
+  uint32_t initial_hbits = pc ? bc_d(pc[-1]) >> 11 : 0;
   GCtab *t;
-  if (!g->sj_tnew_presize)
-    return lj_tab_new(L, 0, 0);
+  if (!g->sj_tnew_presize || initial_hbits > SJ_SHAPE_MAX_HBITS)
+    return lj_tab_new_ctor(L, 0, initial_hbits);
   if (LJ_LIKELY(fn != NULL && isluafunc(fn)))
     pcoffs = (uint32_t)(pc - proto_bc(funcproto(fn)));
   if (LJ_LIKELY(fn != NULL && fn->l.sj_tnew_slot != 0 &&
@@ -1463,9 +1397,8 @@ GCtab *lj_tab_new_fb_jit(lua_State *L, GCfunc *fn, const BCIns *pc)
       uint32_t fbs = (uint32_t)(fn->l.sj_tnew_slot & SJ_TAB_FB_SLOT_MASK) - 1u;
       if (!g->sj_no_shape && g->sj_tnew_fb != NULL && fbs < SJ_TNEW_FB_SLOTS) {
         SJTNewFB *sfb = &g->sj_tnew_fb[fbs];
-        if (sfb->asize_idx == 0 && sfb->shape_id != 0xffffu && sfb->shape_votes >= 4u) {
-          t = sj_tab_new_shaped(L, sfb->shape_cap_cls,
-                                (sfb->shape_id >= 2u) ? sfb->shape_id : 1u);
+        if (sfb->asize_idx == 0 && sfb->shape_votes >= 4u) {
+          t = sj_tab_new_shaped(L, sfb->shape_cap_cls, initial_hbits);
           t->sj_fb_slot = (uint16_t)((t->sj_fb_slot & ~SJ_TAB_FB_SLOT_MASK) |
                                      ((fbs + 1u) & SJ_TAB_FB_SLOT_MASK));
           t->sj_fb_gen = sfb->gen;
@@ -1486,7 +1419,7 @@ GCtab *lj_tab_new_fb_jit(lua_State *L, GCfunc *fn, const BCIns *pc)
     g->sj_tnew_fb = (SJTNewFB *)g->allocf(g->allocd, NULL, 0,
                                           SJ_TNEW_FB_SLOTS * sizeof(SJTNewFB));
     if (LJ_UNLIKELY(g->sj_tnew_fb == NULL))
-      return lj_tab_new(L, 0, 0);
+      return lj_tab_new(L, 0, initial_hbits);
     memset(g->sj_tnew_fb, 0, SJ_TNEW_FB_SLOTS * sizeof(SJTNewFB));
   }
   g->sj_tpl_clock++;
@@ -1514,32 +1447,21 @@ GCtab *lj_tab_new_fb_jit(lua_State *L, GCfunc *fn, const BCIns *pc)
     fb->tpl_state = 0;
     fb->alloc_cnt = 0;
     memset(fb->h_lvl_votes, 0, sizeof(fb->h_lvl_votes));
-    fb->shape_id = 0;
     fb->shape_cap_cls = 0;
     fb->shape_votes = 0;
     fb->shape_diverge = 0;
     fb->shape_cap_votes = 0;
-    fb->shape_flags = 0;
-    fb->shape_max_nkeys = 0;
-    if (pc != NULL && bc_op(pc[-1]) == BC_TNEW) {
-      uint32_t rd = bc_d(pc[-1]);
-      uint32_t init_a = rd & 0x7ffu;
-      uint32_t init_hb = rd >> 11;
-      if (init_a == 0 && init_hb >= 1u && init_hb <= 4u) {
-        static const uint8_t hb2cls[5] = { 0, 0, 1, 3, 5 };
-        fb->hbits = (uint8_t)init_hb;
-        fb->shape_cap_cls = hb2cls[init_hb];
-      }
+    if (initial_hbits) {
+      fb->hbits = (uint8_t)initial_hbits;
+      fb->shape_cap_cls = (uint8_t)sj_shape_cap_to_cls(1u << initial_hbits);
     }
   } else {
-    if (!g->sj_no_shape && fb->asize_idx == 0 && fb->shape_id != 0xffffu &&
-        fb->shape_votes >= 4u) {
+    if (!g->sj_no_shape && fb->asize_idx == 0 && fb->shape_votes >= 4u) {
       if (fn != NULL && pcoffs > 0u && pcoffs <= 0xffffu && fn->l.sj_tnew_slot == 0) {
         fn->l.sj_tnew_slot = (uint16_t)(0x8000u | (slot + 1u));
         fn->l.sj_tnew_pcoffs = (uint16_t)pcoffs;
       }
-      t = sj_tab_new_shaped(L, fb->shape_cap_cls,
-                            (fb->shape_id >= 2u) ? fb->shape_id : 1u);
+      t = sj_tab_new_shaped(L, fb->shape_cap_cls, initial_hbits);
       t->sj_fb_slot = (uint16_t)((t->sj_fb_slot & ~SJ_TAB_FB_SLOT_MASK) |
                                  ((slot + 1u) & SJ_TAB_FB_SLOT_MASK));
       t->sj_fb_gen = fb->gen;
@@ -1605,7 +1527,7 @@ GCtab *lj_tab_new_fb_jit(lua_State *L, GCfunc *fn, const BCIns *pc)
               sj_tpl_release_probe(g, pidx);
             } else {
               pr->k1_cnt = (uint8_t)cnt;
-              t = lj_tab_new(L, 0, fb->hbits);
+              t = lj_tab_new_reserved(L, fb->hbits);
               if (fb->hbits < SJ_TNEW_FB_MAX_HBITS || fb->asize_idx < SJ_TNEW_FB_MAX_AIDX) {
                 t->sj_fb_slot = (uint16_t)(slot + 1u);
                 t->sj_fb_gen = fb->gen;
@@ -1682,13 +1604,14 @@ GCtab *lj_tab_new_fb_jit(lua_State *L, GCfunc *fn, const BCIns *pc)
           fb->probe_idx = 0;
         }
       } else if (fb->tpl_state == 0u && fb->asize_idx == 0u &&
+                 fb->shape_diverge < 2u && !initial_hbits &&
                  fb->hbits >= 1u && fb->hbits <= SJ_SLAB_MAX_HBITS &&
                  fb->alloc_cnt >= 4u &&
                  g->sj_tpl_count < SJ_PROTO_TPL_MAX) {
         int pidx = sj_tpl_alloc_probe(g);
         if (pidx >= 0) {
           SJTplProbe *pr = &g->sj_tpl_probes[pidx];
-          t = lj_tab_new(L, 0, fb->hbits);
+          t = lj_tab_new_reserved(L, fb->hbits);
           if (fb->hbits < SJ_TNEW_FB_MAX_HBITS || fb->asize_idx < SJ_TNEW_FB_MAX_AIDX) {
             t->sj_fb_slot = (uint16_t)(slot + 1u);
             t->sj_fb_gen = fb->gen;
@@ -1707,22 +1630,17 @@ GCtab *lj_tab_new_fb_jit(lua_State *L, GCfunc *fn, const BCIns *pc)
       }
     }
   }
-  if (!g->sj_no_shape && fb->asize_idx == 0 && fb->shape_id != 0xffffu &&
-      fb->hbits >= 1u && pc != NULL && bc_op(pc[-1]) == BC_TNEW && bc_d(pc[-1]) != 0) {
+  if (!g->sj_no_shape && fb->asize_idx == 0 && fb->shape_diverge < 2u && initial_hbits) {
     /* R34A: Seeded record literal BC_TNEW(0, hbits=1..4) learning as shaped table. */
-    t = sj_tab_new_shaped(L, fb->shape_cap_cls, (fb->shape_id >= 2u) ? fb->shape_id : 1u);
+    t = sj_tab_new_shaped(L, fb->shape_cap_cls, initial_hbits);
     t->sj_fb_slot = (uint16_t)((t->sj_fb_slot & ~SJ_TAB_FB_SLOT_MASK) |
                                ((slot + 1u) & SJ_TAB_FB_SLOT_MASK));
     t->sj_fb_gen = fb->gen;
     return t;
   }
-  asize = sj_tnew_asizes[fb->asize_idx];
+  if (initial_hbits) return lj_tab_new_ctor(L, 0, initial_hbits);
   hbits = fb->hbits;
-  if (g->sj_no_shape) {
-    t = lj_tab_new_reserved(L, hbits);
-  } else {
-    t = lj_tab_new(L, asize, hbits);
-  }
+  t = lj_tab_new_reserved(L, hbits);
   if (hbits < SJ_TNEW_FB_MAX_HBITS || fb->asize_idx < SJ_TNEW_FB_MAX_AIDX) {
     t->sj_fb_slot = (uint16_t)(slot + 1u);
     t->sj_fb_gen = fb->gen;
@@ -1745,8 +1663,7 @@ GCtab *lj_tab_tnew_fb_hint(global_State *g, GCfunc *fn, const BCIns *pc,
   uint32_t slot = (uint32_t)((key ^ (key >> 32)) & SJ_TNEW_FB_MASK);
   const SJTNewFB *fb = &g->sj_tnew_fb[slot];
   if (fb->tag == tag) {
-    if (!g->sj_no_shape && fb->asize_idx == 0 && fb->shape_id != 0xffffu &&
-        fb->shape_votes >= 4u) {
+    if (!g->sj_no_shape && fb->asize_idx == 0 && fb->shape_votes >= 4u) {
       *asize = 0;
       *hbits = 0x80000000u | (uint32_t)fb->shape_cap_cls;
       return NULL;
@@ -1771,7 +1688,11 @@ GCtab *lj_tab_new_fb_jit(lua_State *L, GCfunc *fn, const BCIns *pc)
 /* The API of this function conforms to lua_createtable(). */
 GCtab *lj_tab_new_ah(lua_State *L, uint32_t a, uint32_t h)
 {
-  return lj_tab_new(L, a ? a+1 : 0, hsize2hbits(h));
+  GCtab *t = lj_tab_new(L, a ? a+1 : 0, hsize2hbits(h));
+#if defined(STARVEJIT) && LJ_GC64
+  if (h == 1) t->sj_freetop_ofs = 0;
+#endif
+  return t;
 }
 
 #ifdef STARVEJIT
@@ -1826,10 +1747,11 @@ void LJ_FASTCALL lj_tab_new_arg(lua_State *L)
 #if LJ_HASJIT
 GCtab * LJ_FASTCALL lj_tab_new1(lua_State *L, uint32_t ahsize)
 {
-  GCtab *t = newtab(L, ahsize & 0xffffff, ahsize >> 24);
-  clearapart(t);
-  if (t->hmask > 0) clearhpart(t);
-  return t;
+#ifdef STARVEJIT
+  return lj_tab_new_ctor(L, ahsize & 0xffffff, ahsize >> 24);
+#else
+  return lj_tab_new(L, ahsize & 0xffffff, ahsize >> 24);
+#endif
 }
 
 #if defined(SJ_USE_SLAB) && LJ_GC64 && LJ_TARGET_X64
@@ -2209,52 +2131,6 @@ static LJ_AINLINE void sj_check_invalidate_prop_env(global_State *g, const GCtab
     g->sj_g_std_epoch = 1;
 }
 
-/* Direct rehash insertion for guaranteed-unique string keys into a fresh hash part. */
-static LJ_AINLINE int tab_rehash_insert_str(GCtab *t, cTValue *key, cTValue *val)
-{
-  uint32_t hmask = t->hmask;
-  Node *nodebase, *n;
-  if (LJ_UNLIKELY(hmask == 0))
-    return 0;
-  nodebase = noderef(t->node);
-  n = &nodebase[strV(key)->sid & hmask];
-  if (LJ_LIKELY(tvisnil(&n->val))) {
-    n->key.u64 = key->u64;
-    n->val.u64 = val->u64;
-#if LJ_GC64
-    sj_tab_bloom_add(t, strV(key));
-#endif
-    return 1;
-  } else {
-    Node *collide, *freenode = getfreetop(t, nodebase);
-    do {
-      if (LJ_UNLIKELY(freenode == nodebase))
-        return 0;
-    } while (!tvisnil(&(--freenode)->key));
-    setfreetop(t, nodebase, freenode);
-    collide = hashkey(t, &n->key);
-    if (collide != n) {
-      while (noderef(collide->next) != n)
-        collide = nextnode(collide);
-      setmref(collide->next, freenode);
-      freenode->val = n->val;
-      freenode->key = n->key;
-      freenode->next = n->next;
-      setmref(n->next, NULL);
-      n->key.u64 = key->u64;
-      n->val.u64 = val->u64;
-    } else {
-      setmrefr(freenode->next, n->next);
-      setmref(n->next, freenode);
-      freenode->key.u64 = key->u64;
-      freenode->val.u64 = val->u64;
-    }
-#if LJ_GC64
-    sj_tab_bloom_add(t, strV(key));
-#endif
-    return 1;
-  }
-}
 #endif
 
 #if defined(STARVEJIT) && LJ_GC64
@@ -2292,7 +2168,7 @@ void lj_tab_resize(lua_State *L, GCtab *t, uint32_t asize, uint32_t hbits)
 {
 #if defined(STARVEJIT) && LJ_GC64
   if (LJ_UNLIKELY(sj_tab_is_shaped(t))) {
-    sj_tab_shape_vote_fb(G(L), t, NULL, 1);
+    sj_tab_shape_vote_fb(G(L), t, NULL);
     sj_tab_unshape(L, t);
   }
 #endif
@@ -2731,14 +2607,49 @@ void LJ_FASTCALL sj_tab_mark_oop_inst_jit(lua_State *L, GCtab *t)
 }
 #endif
 
+#if defined(STARVEJIT) && LJ_TARGET_X64 && LJ_GC64
+/* A pure array grows to the next power of two on an adjacent append
+** exactly when every current slot is occupied. Check eight slots at once,
+** falling back to the normal histogram immediately on a hole. */
+static LJ_AINLINE int tab_full_array(const TValue *v, uint32_t n)
+{
+  const __m128i nil = _mm_set1_epi32(-1);
+  while (n >= 8) {
+    __m128i a = _mm_loadu_si128((const __m128i *)(v+0));
+    __m128i b = _mm_loadu_si128((const __m128i *)(v+2));
+    __m128i c = _mm_loadu_si128((const __m128i *)(v+4));
+    __m128i d = _mm_loadu_si128((const __m128i *)(v+6));
+    /* A nil must have an all-ones high word. Any candidate can
+    ** safely go through the full histogram, including a NaN payload. */
+    __m128i ab = _mm_or_si128(_mm_cmpeq_epi32(a, nil), _mm_cmpeq_epi32(b, nil));
+    __m128i cd = _mm_or_si128(_mm_cmpeq_epi32(c, nil), _mm_cmpeq_epi32(d, nil));
+    if (_mm_movemask_ps(_mm_castsi128_ps(_mm_or_si128(ab, cd))) & 10)
+      return 0;
+    v += 8;
+    n -= 8;
+  }
+  while (n--) if (tvisnil(v++)) return 0;
+  return 1;
+}
+#endif
+
 /* Component and prefab constructors grow many small hash-only tables.
 ** Without numeric keys no entry can migrate into the array. Count only
 ** live keys (not deleted ones), preserving Lua's normal size boundaries. */
-static LJ_AINLINE uint32_t tab_rehash_size(GCtab *t, cTValue *ek, uint32_t *asize)
+static LJ_AINLINE uint32_t tab_rehash_count(GCtab *t, cTValue *ek, uint32_t *asize)
 {
   uint32_t bins[LJ_MAX_ABITS];
   uint32_t total, na, i;
 #if defined(STARVEJIT) && LJ_GC64
+#if LJ_TARGET_X64
+  if (!t->hmask && t->asize > 1 && t->asize <= LJ_MAX_ASIZE/2 &&
+      !((t->asize-1) & (t->asize-2)) && tvisnum(ek) &&
+      numV(ek) == (lua_Number)t->asize &&
+      tab_full_array(tvref(t->array)+1, t->asize-1)) {
+    *asize = t->asize * 2 - 1;
+    return 0;
+  }
+#endif
   if (t->asize == 0 && t->hmask < 64 && !tvisnum(ek)) {
     Node *node = noderef(t->node);
     total = 1;
@@ -2748,7 +2659,7 @@ static LJ_AINLINE uint32_t tab_rehash_size(GCtab *t, cTValue *ek, uint32_t *asiz
       if (tvisnum(&node[i].key)) goto generic;
       total += !tvisnil(&node[i].val);
     }
-    return hsize2hbits(total);
+    return total;
   }
 generic:
 #endif
@@ -2759,16 +2670,20 @@ generic:
   *asize += countint(ek, bins);
   na = bestasize(bins, asize);
   total -= na;
-  return hsize2hbits(total);
+  return total;
 }
 
 static void rehashtab(lua_State *L, GCtab *t, cTValue *ek)
 {
-  uint32_t asize, hbits = tab_rehash_size(t, ek, &asize);
+  uint32_t asize, count = tab_rehash_count(t, ek, &asize);
+  uint32_t hbits = hsize2hbits(count);
 #if defined(STARVEJIT) && LJ_GC64
   sj_tab_rehash_vote(L, t, asize, hbits);
 #endif
   lj_tab_resize(L, t, asize, hbits);
+#if defined(STARVEJIT) && LJ_GC64
+  if (count == 1) t->sj_freetop_ofs = 0;
+#endif
 }
 
 void lj_tab_reasize(lua_State *L, GCtab *t, uint32_t nasize)
@@ -2869,6 +2784,38 @@ cTValue *lj_tab_get(lua_State *L, GCtab *t, cTValue *key)
 
 /* -- Table setters ------------------------------------------------------- */
 
+#if defined(STARVEJIT) && LJ_GC64
+/* Lua 5.1 can have just one hash slot. hmask=0 is reserved for the nil
+** node, so keep two physical slots but no free nodes for that first slot.
+** A real two-slot hash only reaches freetop=0 after BOTH keys were used.
+** Respect this limit even when the new key maps to the other main position. */
+static LJ_AINLINE int tab_single(const GCtab *t)
+{
+  const Node *n = noderef(t->node);
+  return t->hmask == 1 && t->sj_freetop_ofs == 0 &&
+         (tvisnil(&n[0].key) || tvisnil(&n[1].key));
+}
+
+/* Return true when the new entry requires repartitioning. If the array
+** cannot change, the old key is already at its two-slot main position. */
+static int tab_expand_single(GCtab *t, cTValue *ek)
+{
+  Node *n = noderef(t->node);
+  Node *old = tvisnil(&n->key) ? n+1 : n;
+  if (tvisnil(&old->val)) {
+    setnilV(&old->key);  /* Reuse a tombstone even across physical slots. */
+    return 0;
+  }
+  if (t->asize || tvisnum(ek) || tvisnum(&old->key)) {
+    uint32_t asize;
+    if (tab_rehash_count(t, ek, &asize) != 2 || asize != t->asize)
+      return 1;
+  }
+  setfreetop(t, n, n+2);
+  return 0;
+}
+#endif
+
 /* Insert new key. Use Brent's variation to optimize the chain length. */
 TValue *lj_tab_newkey(lua_State *L, GCtab *t, cTValue *key)
 {
@@ -2878,8 +2825,12 @@ TValue *lj_tab_newkey(lua_State *L, GCtab *t, cTValue *key)
   if (sj_tab_is_shaped(t)) {
     if (LJ_LIKELY(tvisstr(key)))
       return sj_tab_shape_setstr(L, t, strV(key));
-    sj_tab_shape_vote_fb(G(L), t, NULL, 1);
+    sj_tab_shape_vote_fb(G(L), t, NULL);
     sj_tab_unshape(L, t);
+  }
+  if (LJ_UNLIKELY(tab_single(t)) && tab_expand_single(t, key)) {
+    rehashtab(L, t, key);
+    return lj_tab_set(L, t, key);
   }
 #endif
   sj_check_invalidate_udmt(G(L), t);
@@ -2917,7 +2868,7 @@ TValue *lj_tab_newkey(lua_State *L, GCtab *t, cTValue *key)
   }
 #if LJ_GC64
   else if (t->sj_fb_slot & SJ_TAB_FB_SLOT_MASK) {
-    sj_tab_shape_vote_fb(G(L), t, NULL, 1);
+    sj_tab_shape_vote_fb(G(L), t, NULL);
   }
 #endif
 #endif
@@ -3060,6 +3011,8 @@ TValue * LJ_FASTCALL lj_tab_newkey_str_slow(lua_State *L, GCtab *t, GCstr *key)
   sj_tab_check_mt2_write(g, t);
   sj_tab_ever_mt_on_str(g, t, key);
   sj_tab_on_str_insert(t, key);
+  if (LJ_UNLIKELY(tab_single(t)) && tab_expand_single(t, &ktv))
+    return NULL;
   if (LJ_LIKELY(hmask != 0)) {
     Node *nodebase = noderef(t->node);
     Node *n = &nodebase[key->sid & hmask];
@@ -3137,7 +3090,8 @@ need_rehash:
     GCSize nsz;
     Node *newnode, *oldnode;
     uint32_t oldhmask;
-    hbits = tab_rehash_size(t, &ktv, &asize);
+    uint32_t count = tab_rehash_count(t, &ktv, &asize);
+    hbits = hsize2hbits(count);
     if (asize != t->asize || hbits == 0 || hbits > SJ_SLAB_MAX_HBITS)
       return NULL;
     /* A traced insertion must use the same reserved storage as the
@@ -3183,6 +3137,7 @@ need_rehash:
     }
     sj_prof_on_alloc(L, (size_t)nsz, SJ_PROF_ALLOC_TAB_DATA);
 insert:
+    if (count == 1) t->sj_freetop_ofs = 0;
     /* Insert the new string key into the freshly grown hash part. */
     {
       Node *n = &newnode[key->sid & t->hmask];
@@ -3228,13 +3183,15 @@ TValue * LJ_FASTCALL lj_tab_newkey_gc_slow(lua_State *L, GCtab *t, GCobj *key)
   uint32_t hmask = t->hmask;
   TValue ktv;
   if (sj_tab_is_shaped(t)) {
-    sj_tab_shape_vote_fb(g, t, NULL, 1);
+    sj_tab_shape_vote_fb(g, t, NULL);
     if (!sj_tab_unshape_nothrow(L, t))
       return NULL;
     hmask = t->hmask;
   }
   setgcV(L, &ktv, key, (uint32_t)~key->gch.gct);
   sj_check_invalidate_udmt(g, t);
+  if (LJ_UNLIKELY(tab_single(t)) && tab_expand_single(t, &ktv))
+    return NULL;
   if (LJ_LIKELY(hmask != 0)) {
     Node *nodebase = noderef(t->node);
     Node *n = hashgcref(t, ktv.gcr);
@@ -3307,7 +3264,8 @@ need_rehash:
     GCSize nsz;
     Node *newnode, *oldnode;
     uint32_t oldhmask;
-    hbits = tab_rehash_size(t, &ktv, &asize);
+    uint32_t count = tab_rehash_count(t, &ktv, &asize);
+    hbits = hsize2hbits(count);
     if (asize != t->asize || hbits == 0 || hbits > SJ_SLAB_MAX_HBITS)
       return NULL;
     /* A traced insertion must use the same reserved storage as the
@@ -3353,6 +3311,7 @@ need_rehash:
     }
     sj_prof_on_alloc(L, (size_t)nsz, SJ_PROF_ALLOC_TAB_DATA);
 insert:
+    if (count == 1) t->sj_freetop_ofs = 0;
     {
       Node *n = hashgcref(t, ktv.gcr);
       if (!tvisnil(&n->val)) {
@@ -3504,7 +3463,7 @@ uint32_t LJ_FASTCALL lj_tab_keyindex(GCtab *t, cTValue *key)
     if (tvisnil(key)) return 0;
     if (tvisstr(key)) {
       int32_t slot = sj_shape_find_slot(sj_tab_shape(t), strV(key));
-      return (slot >= 0) ? ((uint32_t)slot + 1u) : ~0u;
+      return (slot >= 0) ? (uint32_t)sj_tab_shape(t)->rank[slot] + 1u : ~0u;
     }
     if (key->u32.hi == LJ_KEYINDEX)
       return key->u32.lo;
@@ -3530,7 +3489,11 @@ uint32_t LJ_FASTCALL lj_tab_keyindex(GCtab *t, cTValue *key)
   if (!tvisnil(key)) {
     Node *n = hashkey(t, key);
     do {
-      if (lj_obj_equal(&n->key, key))
+      if (lj_obj_equal(&n->key, key)
+#if defined(STARVEJIT) && LJ_GC64
+          || (tvisgcv(key) && n->key.u64 == (key->u64 | ~LJ_GCVMASK))
+#endif
+         )
 	return t->asize + (uint32_t)((n+1) - noderef(t->node));
     } while ((n = nextnode(n)));
     if (key->u32.hi == LJ_KEYINDEX)  /* Despecialized ITERN while running. */
@@ -3552,10 +3515,11 @@ int lj_tab_next(GCtab *t, cTValue *key, TValue *o)
       return -1;
     sh = sj_tab_shape(t);
     slots = tvref(t->array);
-    for (; idx < sh->nkeys; idx++) {
-      if (!tvisnil(&slots[idx])) {
-        o[0].u64 = ((uint64_t)LJ_TSTR << 47) | (uint64_t)(uintptr_t)sh->keys[idx];
-        o[1] = slots[idx];
+    for (; idx < sh->span; idx++) {
+      uint32_t slot = sh->order[idx];
+      if (slot != 0xff && !tvisnil(&slots[slot])) {
+        o[0].u64 = ((uint64_t)LJ_TSTR << 47) | (uint64_t)(uintptr_t)sh->keys[slot];
+        o[1] = slots[slot];
         return 1;
       }
     }
@@ -3687,15 +3651,20 @@ MSize LJ_FASTCALL lj_tab_len(GCtab *t)
 }
 
 #if LJ_HASJIT
-/* Verify hinted table length or compute it. */
-MSize LJ_FASTCALL lj_tab_len_hint(GCtab *t, size_t hint)
+/* IR_ALEN forwards k only for a single non-nil store at old_length+1.
+** The previous search ended with hi=k. All probes before it reached k
+** are unchanged. In a power-of-two array its previous upper bound was
+** k+lowbit(k), so search just that right subtree (one probe on average).
+** Testing only k+1 misses later islands of values, e.g. {1,2,3,nil,nil,6}.
+** Keep asm_alen_hint in sync. */
+MSize LJ_FASTCALL lj_tab_len_hint(GCtab *t, size_t k)
 {
-  size_t asize = (size_t)t->asize;
-  cTValue *tv = arrayslot(t, hint);
-  if (LJ_LIKELY(hint+1 < asize)) {
-    if (LJ_LIKELY(!tvisnil(tv) && tvisnil(tv+1))) return (MSize)hint;
-  } else if (hint+1 <= asize && LJ_LIKELY(t->hmask == 0) && !tvisnil(tv)) {
-    return (MSize)hint;
+  size_t hi = (size_t)t->asize - 1;
+  if (k < hi && !(hi & (hi - 1))) {
+    size_t step = k & (0 - k);
+    while ((step >>= 1) != 0)
+      if (!tvisnil(arrayslot(t, k+step))) k += step;
+    return (MSize)k;
   }
   return lj_tab_len(t);
 }
@@ -3800,6 +3769,9 @@ LUA_API int starvejit_tab_can_setstr_norehash(void *tab_ptr, void *str_ptr)
   if (lj_tab_getstr(t, s) != NULL)
     return 1;
   n = hashstr(t, s);
+#if LJ_GC64
+  if (LJ_UNLIKELY(tab_single(t))) return 0;
+#endif
   if (tvisnil(&n->val))
     return 1;
   return sj_tab_has_free_node_peek(t);
@@ -3834,6 +3806,9 @@ LUA_API int starvejit_tab_setstr_udata_norehash(lua_State *L, void *tab_ptr,
   if (LJ_UNLIKELY(t->hmask == 0))
     return 0;
   n = hashstr(t, s);
+#if LJ_GC64
+  if (LJ_UNLIKELY(tab_single(t))) return 0;
+#endif
   if (!tvisnil(&n->val)) {
     n = sj_tab_brent_alloc_norehash(t, n);
     if (LJ_UNLIKELY(!n))
@@ -4191,6 +4166,9 @@ LUA_API int starvejit_tab_can_setint_norehash(void *tab_ptr, int32_t k)
     return 1;
   kv.n = (lua_Number)k;
   n = hashnum(t, &kv);
+#if LJ_GC64
+  if (LJ_UNLIKELY(tab_single(t))) return 0;
+#endif
   if (tvisnil(&n->val))
     return 1;
   return sj_tab_has_free_node_peek(t);
@@ -4224,6 +4202,9 @@ LUA_API int starvejit_tab_setint_tab_norehash(lua_State *L, void *tab_ptr,
     return 0;
   kv.n = (lua_Number)k;
   n = hashnum(t, &kv);
+#if LJ_GC64
+  if (LJ_UNLIKELY(tab_single(t))) return 0;
+#endif
   if (!tvisnil(&n->val)) {
     n = sj_tab_brent_alloc_norehash(t, n);
     if (LJ_UNLIKELY(!n))
