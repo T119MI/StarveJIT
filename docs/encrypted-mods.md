@@ -11,7 +11,7 @@
 | **【璇儿】Xuaner** | [3014076942](https://steamcommunity.com/sharedfiles/filedetails/?id=3014076942) | 服务端 + 客户端 | 已支持 |
 | **信息卡片**（*Info Card*） | [3783735406](https://steamcommunity.com/sharedfiles/filedetails/?id=3783735406) | 服务端 + 客户端 | 已支持 |
 | **五彩助手**（*Colorful Helper*） | [2845329337](https://steamcommunity.com/sharedfiles/filedetails/?id=2845329337) | 客户端 | 已支持 |
-| **丰饶秘境**（*Harvest Mysterious Realm*） | 创意工坊模组 | 服务端 + 客户端 | 已支持 |
+| **丰耘秘境**（*Harvest Mysterious Realm*） | [3609964985](https://steamcommunity.com/sharedfiles/filedetails/?id=3609964985) | 服务端 + 客户端 | 已支持 |
 | **更多物品堆叠**（*More Items Stack*） | [3007715893](https://steamcommunity.com/sharedfiles/filedetails/?id=3007715893) | 服务端 + 客户端 | 已支持 |
 | **冰冰羊的模组运行库**（*BBGOAT Utils*） | [3750536829](https://steamcommunity.com/sharedfiles/filedetails/?id=3750536829) | 客户端 / 前置库 | 已支持 |
 | **Simple Health Bar DST**（简易血条） | [1207269058](https://steamcommunity.com/sharedfiles/filedetails/?id=1207269058) | 服务端 + 客户端 | 已支持 |
@@ -31,7 +31,7 @@ The following encrypted Workshop mods have been tested and confirmed working wit
 | **Xuan'er (【璇儿】)** | [3014076942](https://steamcommunity.com/sharedfiles/filedetails/?id=3014076942) | Server + Client | Supported |
 | **Info Card (信息卡片)** | [3783735406](https://steamcommunity.com/sharedfiles/filedetails/?id=3783735406) | Server + Client | Supported |
 | **Colorful Helper (五彩助手)** | [2845329337](https://steamcommunity.com/sharedfiles/filedetails/?id=2845329337) | Client | Supported |
-| **Harvest Mysterious Realm (丰饶秘境)** | Steam Workshop | Server + Client | Supported |
+| **Harvest Mysterious Realm (丰耘秘境)** | [3609964985](https://steamcommunity.com/sharedfiles/filedetails/?id=3609964985) | Server + Client | Supported |
 | **More Items Stack (更多物品堆叠)** | [3007715893](https://steamcommunity.com/sharedfiles/filedetails/?id=3007715893) | Server + Client | Supported |
 | **BBGOAT Utils (冰冰羊的模组运行库)** | [3750536829](https://steamcommunity.com/sharedfiles/filedetails/?id=3750536829) | Client / Shared Lib | Supported |
 | **Simple Health Bar DST** | [1207269058](https://steamcommunity.com/sharedfiles/filedetails/?id=1207269058) | Server + Client | Supported |
