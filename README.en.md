@@ -64,14 +64,19 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 
 A single installation accelerates both the 64-bit DST Client and local Self-Hosted worlds (Master + Caves).
 
-- **Install / Update** (quit DST first, then pick any method):
-  1. **Steam Workshop local installer (Recommended)**: Subscribe to [StarveJIT on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) and wait for the download to finish. Open `steamapps\workshop\content\322330\3853257361\` in your Steam library and double-click **`install_windows.bat`**. Launch 64-bit DST and enable the companion mod to see the engine status on the main menu.
-  2. **GitHub ZIP / Manual copy**: Download and extract `StarveJIT-*-win64-dst.zip` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest), then double-click **`install_windows.bat`** — or manually copy `dbghelp.dll` and the entire `StarveJIT\` folder into `<DST>\bin64\`.
-  3. **PowerShell one-liner**:
-     ```powershell
-     irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex
-     ```
-- **Uninstall**: Quit DST and double-click **`uninstall_windows.bat`** (or manually delete `<DST>\bin64\dbghelp.dll` and `<DST>\bin64\StarveJIT\`).
+- **Install / Update** (quit DST first, then pick any method — **Methods 1 & 2 auto-detect your DST folder across all drives with zero path hunting**):
+  1. **Extract ZIP anywhere & double-click (Recommended, zero path hunting)**: Download `StarveJIT-*-win64-dst.zip` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest), **extract it to your Desktop or Downloads folder**, and double-click **`install_windows.bat`** (it automatically scans all drives and Steam libraries to locate DST). Enable the [StarveJIT Steam Workshop companion mod](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) and launch 64-bit DST to confirm the engine status on the main menu.
+  2. **PowerShell one-liner (zero path hunting, no unzip)**: Press `Win + X` → **Terminal / PowerShell** and run either command:
+     - **Online / auto installer** (reuses local subscribed Workshop files if present; otherwise downloads & SHA-256-verifies the latest release from GitHub):
+       ```powershell
+       irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex
+       ```
+     - **100% offline local Workshop launcher** (if you subscribed to [StarveJIT on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) and cannot access GitHub — automatically locates `3853257361\install_windows.bat` across all Steam libraries and runs it):
+       ```powershell
+       $s=(gp HKCU:\Software\Valve\Steam -EA 0).SteamPath;$p=@($s)+(gc "$s/steamapps/libraryfolders.vdf" -Encoding UTF8 -EA 0|%{if($_ -match '"(?:path|\d+)"\s+"(?<p>\w:.+)"'){$Matches.p -replace '\\\\','\'}})|%{if($_){Join-Path $_ 'steamapps\workshop\content\322330\3853257361\install_windows.bat'}}|?{$_ -and (Test-Path -LiteralPath $_)}|Select -First 1;if($p){& $p}else{Write-Warning 'Workshop 3853257361 not found. Subscribe in Steam first.'}
+       ```
+  3. **Open Workshop folder quickly via Steam UI (mouse-only)**: After subscribing on Steam Workshop, right-click **Don't Starve Together** in your Steam Library → **Manage → Browse local files**, click **`steamapps`** in the File Explorer address bar, open **`workshop\content\322330\3853257361\`**, and double-click **`install_windows.bat`** (or manually copy `dbghelp.dll` and the `StarveJIT\` folder from `bin64\` into `<DST>\bin64\`).
+- **Uninstall**: Quit DST and double-click **`uninstall_windows.bat`** — or right-click DST in Steam → **Manage → Browse local files**, open `bin64\`, and delete **`dbghelp.dll`** and **`StarveJIT\`**.
 - **Diagnostics & AV false positives**: If installation or startup fails, run `diagnose_windows.bat` to generate and upload a diagnostic report (or `diagnose_windows.bat --no-upload` to save locally only). Some antivirus tools may flag the unsigned `dbghelp.dll` proxy; verify the release SHA-256 checksums or build from source.
 
 ---
@@ -96,11 +101,11 @@ The 64-bit Windows Dedicated Server (`dontstarve_dedicated_server_nullrenderer_x
 On Linux and Steam Deck, the graphical DST client runs the 64-bit Windows build under Steam Proton. Requires `bash` and `python3` (3.8+). **Launch 64-bit DST once under Proton and quit before first install** so Proton initializes `compatdata/322330/pfx/user.reg`.
 
 - **Install / Update** (quit DST first, then pick either method):
-  1. **One-line installer (Proton client only)**:
+  1. **One-line installer (zero path hunting, Proton client only; automatically reuses local Workshop files if subscribed)**:
      ```bash
      curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton
      ```
-  2. **Local Workshop or ZIP script**: Subscribe to [StarveJIT on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) and open `steamapps/workshop/content/322330/3853257361/` (or extract `StarveJIT-*-win64-dst.zip`), then run:
+  2. **ZIP or local Workshop script**: Extract `StarveJIT-*-win64-dst.zip` anywhere, or right-click DST in Steam → **Manage → Browse local files** and step up to `steamapps/workshop/content/322330/3853257361/`, then run:
      ```bash
      bash install_proton.sh
      ```

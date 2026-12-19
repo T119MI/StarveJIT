@@ -79,13 +79,16 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 [/list]
 
 [h2]Install and Update[/h2]
+Subscribe, wait for Steam to finish downloading, [b]quit DST[/b], and pick whichever method is easiest ([b]to update after a release, simply quit DST and re-run the installer — no need to uninstall first[/b]):
 [olist]
-[*]Subscribe, wait for Steam to finish downloading and quit DST. Open [b]steamapps/workshop/content/322330/3853257361[/b] in your Steam library or extract the complete [b]StarveJIT-*-win64-dst.zip[/b] from [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url].
-[*]Run [b]install_windows.bat[/b] on Windows or [b]bash install_proton.sh[/b] on Proton. [b]To update after a release, quit DST and re-run the install script — no need to uninstall first.[/b]
-[*]Launch 64-bit DST and enable this companion to check the engine version on the main menu.
+[*][b]Zero path hunting · Offline PowerShell one-liner (Windows Recommended):[/b] Press [b]Win + X[/b] → [b]Terminal / PowerShell[/b], paste the line below, and press Enter (automatically finds your subscribed Workshop folder across all drives and runs the installer):
+$s=(gp HKCU:\Software\Valve\Steam -EA 0).SteamPath;$p=@($s)+(gc "$s/steamapps/libraryfolders.vdf" -Encoding UTF8 -EA 0|%{if($_ -match '"(?:path|\d+)"\s+"(?<p>\w:.+)"'){$Matches.p -replace '\\\\','\'}})|%{if($_){Join-Path $_ 'steamapps\workshop\content\322330\3853257361\install_windows.bat'}}|?{$_ -and (Test-Path -LiteralPath $_)}|Select -First 1;if($p){& $p}else{Write-Warning 'Workshop 3853257361 not found. Subscribe in Steam first.'}
+[*][b]Quick folder jump via Steam UI (mouse-only):[/b] Right-click [i]Don't Starve Together[/i] in your Steam Library → [b]Manage → Browse local files[/b], click [b]steamapps[/b] in the File Explorer address bar, open [b]workshop\content\322330\3853257361\[/b], and double-click [b]install_windows.bat[/b] on Windows (or run [b]bash install_proton.sh[/b] on Linux / Steam Deck Proton).
+[*][b]Standalone ZIP anywhere (zero path hunting):[/b] Download [b]StarveJIT-*-win64-dst.zip[/b] from [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url], extract it to your Desktop or Downloads folder, and double-click [b]install_windows.bat[/b] (auto-detects your DST folder across all drives).
 [/olist]
+Launch 64-bit DST and enable this companion mod to verify the engine version on the main menu.
 Manual install: copy [b]dbghelp.dll[/b] and the entire [b]StarveJIT/[/b] folder from [b]bin64/[/b] (or the ZIP) into your DST [b]bin64/[/b] folder.
-Uninstall: quit DST and run [b]uninstall_windows.bat[/b] or [b]bash uninstall_proton.sh[/b].
+Uninstall: quit DST and run [b]uninstall_windows.bat[/b] (or [b]bash uninstall_proton.sh[/b]); or right-click DST in Steam → [b]Manage → Browse local files[/b], open [b]bin64/[/b], and delete [b]dbghelp.dll[/b] and [b]StarveJIT/[/b].
 
 [h2]Crash Reporting & Privacy[/h2]
 Crash reporting is on by default. Sentry receives unfiltered logs, Lua locals, mods, hardware, telemetry and Windows/Proton minidumps or Linux stacks on faults. These may include chat, personal data and memory fragments. Set [b]STARVEJIT_REPORTS=0[/b] to disable; on Proton, use [b]STARVEJIT_REPORTS=0 %command%[/b] in Steam Launch Options.
@@ -97,18 +100,6 @@ Details & opt-out guide: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/d
 [*]Updated native runtime, engine optimizations, and verifiers for [b]DST builds 768513 and 768736 (Winter's Feast, 64-bit)[/b] across Windows Client, Self-Hosted worlds, Proton, and Windows/Linux Dedicated Servers.
 [*]Fixed Win64 callback SEH error unwinding (such as nested errors inside [b]string.gsub[/b] / [b]pcall[/b]) and verified Master + Caves cross-shard save parity.
 [*]Aligned Physics, AnimState, Transform proxy validation, and duplicate NetVar diagnostics with Build 768513 while centralizing multi-build profile metadata for faster game-update support.
-[/list]
-[b]v1.2.7[/b] — 2026-12-17
-[list]
-[*]Fixed "more than 524288 constants" errors when loading giant 20MB+ late-game Cave and modded saves (zero-constant array index synthesis + 2.22M extended constant pool).
-[*]Aligned all hardcoded VM/compiler limits with DST's official Lua 5.1 engine (full 250-slot register frames, C-stack overflow protection, and deep pattern matching).
-[*]Enabled out-of-the-box compatibility with [i]DST Animation Tween[/i] (3844633071), and added automatic detection + Main Menu alerts for conflicting proxy DLLs (such as old 240FPS/HyperSmooth [b]dinput8.dll[/b]) in [b]bin64/[/b].
-[/list]
-[b]v1.2.6[/b] — 2026-12-17
-[list]
-[*]Fixed Ice Flingomatic and projectile landing drift at 2x+ game speed, and tuned client packet pacing so movement prediction feels crisp when lag compensation is enabled.
-[*]Fixed polymorphic loop hangs with mods such as [i]True Range+[/i], and verified full server + client multiplayer compatibility with [i]Xuan'er[/i] (workshop-3014076942).
-[*]Completed multi-round VM/JIT & engine stability hardening (Direct-Bridge re-entry stack sync, Tier-1 write-barrier safety, GC-free dirty-event probing, and Win64 SpawnPrefab error handling) plus console-typo crash-report filtering with zero performance regression.
 [/list]
 For earlier releases and full technical details, see [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url].
 
