@@ -49,48 +49,102 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 
 ## Install & Uninstall
 
-Crash reporting is on by default. Sentry receives unfiltered logs, Lua locals, mods, hardware, telemetry and Windows/Proton minidumps or Linux stacks on faults. These may include chat, personal data and memory fragments. Set STARVEJIT_REPORTS=0 to disable. On Proton use STARVEJIT_REPORTS=0 %command% in Steam Launch Options. [Report contents, offline cache and controls](docs/windows-crash-reporting.md)
+> **Crash reporting notice**: Crash reporting is on by default. On faults, Sentry receives unfiltered logs, Lua locals, mods, hardware, telemetry, and Windows/Proton minidumps or Linux stacks (which may include chat, personal data, and memory fragments). Set `STARVEJIT_REPORTS=0` to disable (on Proton, use `STARVEJIT_REPORTS=0 %command%` in Steam Launch Options). See [Report contents, offline cache and controls](docs/windows-crash-reporting.md).
+>
+> **Upgrading**: Steam updates Workshop files separately from the engine installed in your game directory. To update, simply **quit DST / your dedicated server and run the installer again** to overwrite in place — no need to uninstall first.
 
-### Windows / Linux & Steam Deck (Client + Self-Hosted)
+| OS \ Role | Client (incl. Self-Hosted Master + Caves) | Dedicated Server |
+| --- | --- | --- |
+| **Windows (64-bit)** | [1. Windows Client](#1-windows-client-incl-self-hosted-worlds) (`StarveJIT-*-win64-dst.zip` / Workshop) | [2. Windows Dedicated Server](#2-windows-dedicated-server) (`StarveJIT-*-win64-dst.zip` / Workshop) |
+| **Linux / Steam Deck (64-bit)** | [3. Linux Client (Proton)](#3-linux--steam-deck-client-proton-incl-self-hosted-worlds) (`StarveJIT-*-win64-dst.zip` / Workshop) | [4. Linux Dedicated Server](#4-linux-dedicated-server) (`StarveJIT-*-linux-x64-dst-server.tar.gz`) |
 
-**Upgrading** Quit DST and the dedicated server, then run the new installer again. Steam updates the Workshop files separately from the engine in the game directory. No need to uninstall first.
+---
 
-- **Option 1 (local Workshop install)** Subscribe to [StarveJIT](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361), wait for Steam to finish downloading and quit DST. Run the installer in `steamapps/workshop/content/322330/3853257361/` in your Steam library. You can also extract the entire `StarveJIT-*-win64-dst.zip` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) and run the same script there. Restart DST and enable the companion to see the engine status.
-  - Windows: double-click `install_windows.bat` (auto-detects custom Steam libraries with a folder picker / drag-and-drop fallback, or manually copy `dbghelp.dll` and the entire `StarveJIT/` folder into `<DST>/bin64/`; uninstall: `uninstall_windows.bat`). If installation or startup fails, run `diagnose_windows.bat` to collect and upload a diagnostic report (share the printed Report ID), or run `diagnose_windows.bat --no-upload` to save a local-only report.
-  - Linux / Steam Deck (Proton) requires Bash and Python 3.8+. Launch 64-bit DST once with Proton, quit, then run `bash install_proton.sh`. To remove it, run `bash uninstall_proton.sh`.
-- **Option 2 (One-line installer)**:
-  - Windows PowerShell: `irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex`
-  - Linux / Steam Deck: `curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash`
+### 1. Windows Client (incl. Self-Hosted Worlds)
+
+A single installation accelerates both the 64-bit DST Client and local Self-Hosted worlds (Master + Caves).
+
+- **Install / Update** (quit DST first, then pick any method):
+  1. **Steam Workshop local installer (Recommended)**: Subscribe to [StarveJIT on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) and wait for the download to finish. Open `steamapps\workshop\content\322330\3853257361\` in your Steam library and double-click **`install_windows.bat`**. Launch 64-bit DST and enable the companion mod to see the engine status on the main menu.
+  2. **GitHub ZIP / Manual copy**: Download and extract `StarveJIT-*-win64-dst.zip` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest), then double-click **`install_windows.bat`** — or manually copy `dbghelp.dll` and the entire `StarveJIT\` folder into `<DST>\bin64\`.
+  3. **PowerShell one-liner**:
+     ```powershell
+     irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex
+     ```
+- **Uninstall**: Quit DST and double-click **`uninstall_windows.bat`** (or manually delete `<DST>\bin64\dbghelp.dll` and `<DST>\bin64\StarveJIT\`).
+- **Diagnostics & AV false positives**: If installation or startup fails, run `diagnose_windows.bat` to generate and upload a diagnostic report (or `diagnose_windows.bat --no-upload` to save locally only). Some antivirus tools may flag the unsigned `dbghelp.dll` proxy; verify the release SHA-256 checksums or build from source.
+
+---
+
+### 2. Windows Dedicated Server
+
+The 64-bit Windows Dedicated Server (`dontstarve_dedicated_server_nullrenderer_x64.exe`) uses the exact same Windows bundle (`StarveJIT-*-win64-dst.zip` or Workshop `3853257361\bin64\`).
+
+- **Install / Update** (stop all Master / Caves server processes first):
+  - **Manual copy (Recommended for SteamCMD / panel servers)**: Copy **`dbghelp.dll`** and the entire **`StarveJIT\`** folder from `StarveJIT-*-win64-dst.zip` (or Workshop `3853257361\bin64\`) into `<ServerDir>\bin64\` (next to `dontstarve_dedicated_server_nullrenderer_x64.exe`), then start your 64-bit server as usual.
+  - **Scripted install to a specific server folder**: Drag and drop `<ServerDir>` directly onto **`install_windows.bat`**, or run in a terminal:
+    ```bat
+    install_windows.bat "C:\Path\To\DSTServer"
+    ```
+    *(Note: When both the DST Client and Dedicated Server are installed on the same PC, double-clicking `install_windows.bat` without an argument prioritizes the Client — pass or drag the server directory, or copy `dbghelp.dll` + `StarveJIT\` manually.)*
+- **Uninstall**: Stop the server, drag `<ServerDir>` onto `uninstall_windows.bat` (or run `uninstall_windows.bat "C:\Path\To\DSTServer"`), or delete `<ServerDir>\bin64\dbghelp.dll` and `<ServerDir>\bin64\StarveJIT\`.
+
+---
+
+### 3. Linux / Steam Deck Client (Proton, incl. Self-Hosted Worlds)
+
+On Linux and Steam Deck, the graphical DST client runs the 64-bit Windows build under Steam Proton. Requires `bash` and `python3` (3.8+). **Launch 64-bit DST once under Proton and quit before first install** so Proton initializes `compatdata/322330/pfx/user.reg`.
+
+- **Install / Update** (quit DST first, then pick either method):
+  1. **One-line installer (Proton client only)**:
+     ```bash
+     curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton
+     ```
+  2. **Local Workshop or ZIP script**: Subscribe to [StarveJIT on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) and open `steamapps/workshop/content/322330/3853257361/` (or extract `StarveJIT-*-win64-dst.zip`), then run:
+     ```bash
+     bash install_proton.sh
+     ```
+     Start 64-bit DST and enable the companion mod to verify the engine status on the main menu.
+- **Uninstall**: Quit DST and run `bash uninstall_proton.sh`, or run:
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton --uninstall
+  ```
+  *(Uninstall restores the original DLL and managed Wine registry entries; remove any `WINEDLLOVERRIDES="dbghelp=n,b"` you manually added to Steam Launch Options.)*
 
 <details>
-<summary>Multiple Steam libraries, manual paths and removal on Linux</summary>
+<summary>Advanced Linux Client: Multiple Steam libraries, manual paths & preview (--dry-run)</summary>
 
-The one-line command handles both the Proton client and the native dedicated server when detected. Replace the final `| bash` with `| bash -s -- --proton --dry-run` to preview client paths without downloading or writing files. Use `| bash -s -- --proton --uninstall` to remove only the client. Substitute `--server` for `--proton` to target the server alone.
-
-Setup reads Steam library and game manifests, checks the executable in `bin64` and prefers `compatdata/322330/pfx/user.reg` in the game's library. If several locations match, choose in the terminal or pass `--gui` for Zenity or KDialog. You can also specify paths from the extracted folder.
+Setup inspects Steam library manifests and prefers `compatdata/322330/pfx/user.reg` in the game's library. When multiple installs match, select interactively in the terminal, pass `--gui` for Zenity / KDialog, specify paths explicitly, or preview without writing:
 
 ```bash
 bash install_proton.sh --dry-run
 bash install_proton.sh --dst-dir "/path/to/Don't Starve Together" --compat-dir "/path/to/steamapps/compatdata/322330"
-bash uninstall_proton.sh
 ```
-
-If `user.reg` is missing, start DST with Proton, quit and rerun setup. Uninstall restores the previous DLL and managed Wine values. Remove any `WINEDLLOVERRIDES="dbghelp=n,b"` you added manually to Steam Launch Options.
 </details>
 
-> Restart 64-bit Don't Starve Together after installing. Some antivirus tools may flag the unsigned `dbghelp.dll` proxy as a false positive; verify the release SHA-256 checksums or build from source.
+---
 
-### Linux Dedicated Server
+### 4. Linux Dedicated Server
 
-To install the tools in `~/.local/share/StarveJIT`, run `bash install_linux.sh --server` in the Workshop folder or extracted server bundle. For SteamCMD add `--server-dir "/path/to/server"`. Use the launch command printed by setup. To uninstall, remove the launch prefix and run `bash install_linux.sh --server --uninstall`.
+Native Linux x86-64 dedicated servers (`dontstarve_dedicated_server_nullrenderer_x64`) load `libstarvejit_dst.so` via `LD_PRELOAD`.
 
-Download and extract `StarveJIT-*-linux-x64-dst-server.tar.gz` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest), then launch with the wrapper or `LD_PRELOAD` (remove the prefix to uninstall):
-
-```bash
-./starvejit-dst-launch "/path/to/dontstarve_dedicated_server_nullrenderer_x64" -cluster Cluster_1 -shard Master
-# or
-LD_PRELOAD="/path/to/libstarvejit_dst.so" ./dontstarve_dedicated_server_nullrenderer_x64 -cluster Cluster_1 -shard Master
-```
+- **Install & Launch** (pick either method):
+  1. **Extract & launch directly (Recommended for SteamCMD / Docker / panels)**: Download and extract `StarveJIT-*-linux-x64-dst-server.tar.gz` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest), then prefix your server command with `starvejit-dst-launch` or `LD_PRELOAD`:
+     ```bash
+     ./starvejit-dst-launch "/path/to/dontstarve_dedicated_server_nullrenderer_x64" -cluster Cluster_1 -shard Master
+     # or directly via LD_PRELOAD:
+     LD_PRELOAD="/path/to/libstarvejit_dst.so" ./dontstarve_dedicated_server_nullrenderer_x64 -cluster Cluster_1 -shard Master
+     ```
+  2. **Install into `~/.local/share/StarveJIT`**:
+     ```bash
+     # Online one-liner (Linux dedicated server only; append --server-dir "/path/to/server" for custom SteamCMD paths)
+     curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --server
+     # Or from the extracted bundle / Workshop folder:
+     bash install_linux.sh --server
+     ```
+     Then start your Master / Caves shards using the wrapper command printed by the installer.
+- **Update**: Stop the server processes, extract/overwrite the new release files or re-run the install command above, and restart your shards.
+- **Uninstall**: Remove the `starvejit-dst-launch` / `LD_PRELOAD` prefix from your startup command to return to Vanilla; if installed into `~/.local/share/StarveJIT`, run `bash install_linux.sh --server --uninstall` (or append `--server --uninstall` to the online command) to remove the files.
 
 <details>
 <summary>Build from Source & Environment Toggles</summary>

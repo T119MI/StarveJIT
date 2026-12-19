@@ -49,48 +49,102 @@
 
 ## 安装与卸载
 
-故障上报默认开启。游戏或专服发生故障时，向 Sentry 发送未经隐私过滤的日志、Lua 局部变量、模组、硬件、运行数据，以及 Windows / Proton 小型转储或 Linux 调用栈。可能包含聊天、个人信息和内存片段。关闭可设置 STARVEJIT_REPORTS=0，Proton 启动选项使用 STARVEJIT_REPORTS=0 %command%。 [上报内容、离线缓存和关闭方法](docs/windows-crash-reporting.md)
+> **故障上报说明**：故障上报默认开启。游戏或专服发生故障时，会向 Sentry 发送未经隐私过滤的日志、Lua 局部变量、模组、硬件、运行数据，以及 Windows / Proton 小型转储或 Linux 调用栈（可能包含聊天、个人信息和内存片段）。关闭可设置 `STARVEJIT_REPORTS=0`（Proton 启动选项使用 `STARVEJIT_REPORTS=0 %command%`）。详见 [上报内容、离线缓存和关闭方法](docs/windows-crash-reporting.md)。
+>
+> **版本更新提示**：Steam 更新创意工坊文件后不会自动替换游戏目录内的引擎文件；每次更新只需**退出游戏或专服后重新运行一次安装脚本**即可原地覆盖更新，无需先卸载。
 
-### Windows / Linux & Steam Deck（客户端 + 自建房）
+| 平台 \ 角色 | 客户端（含游戏内自建房地上 + 洞穴） | 独立专用服务器（Dedicated Server） |
+| --- | --- | --- |
+| **Windows (64-bit)** | [1. Windows 客户端](#1-windows-客户端含本地自建房)（`StarveJIT-*-win64-dst.zip` / 创意工坊） | [2. Windows 专用服务器](#2-windows-专用服务器)（`StarveJIT-*-win64-dst.zip` / 创意工坊） |
+| **Linux / Steam Deck (64-bit)** | [3. Linux 客户端 (Proton)](#3-linux--steam-deck-客户端proton含本地自建房)（`StarveJIT-*-win64-dst.zip` / 创意工坊） | [4. Linux 专用服务器](#4-linux-专用服务器)（`StarveJIT-*-linux-x64-dst-server.tar.gz`） |
 
-**从旧版更新** 请退出游戏和专服，再运行一次新版本的安装脚本。无需先卸载。Steam 更新工坊文件后，游戏目录中的引擎仍需手动更新。
+---
 
-- **方式一（创意工坊本地安装）** 订阅 [StarveJIT](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361)，等待 Steam 下载完成，退出游戏。在对应 Steam 库的 `steamapps/workshop/content/322330/3853257361/` 下运行安装脚本。也可从 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) 下载 `StarveJIT-*-win64-dst.zip`，完整解压后使用同名脚本。重启游戏，启用伴生模组即可查看运行状态。
-  - Windows：双击 `install_windows.bat`（支持自动识别自定义 Steam 库，未找到时可弹窗选择或拖入游戏目录；也可手动将压缩包内的 `dbghelp.dll` 和整个 `StarveJIT/` 目录复制到 `<游戏目录>/bin64/`；卸载：`uninstall_windows.bat`）。若安装或启动异常，可双击 `diagnose_windows.bat` 生成并上传诊断报告（附带诊断编号）；仅本地保存请运行 `diagnose_windows.bat --no-upload`。
-  - Linux / Steam Deck (Proton) 需要 Bash 和 Python 3.8+。先用 Proton 启动一次 64 位游戏并退出，再运行 `bash install_proton.sh`。卸载运行 `bash uninstall_proton.sh`。
-- **方式二（一行命令）**：
-  - Windows PowerShell：`irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex`
-  - Linux / Steam Deck：`curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash`
+### 1. Windows 客户端（含本地自建房）
+
+单次安装同时加速 64 位客户端与游戏内创建的自建房（地上 + 洞穴）。
+
+- **安装 / 更新**（先退出游戏，任选一种方式）：
+  1. **创意工坊本地脚本（推荐）**：订阅 [StarveJIT 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) 并等待下载完成，打开对应 Steam 库的 `steamapps\workshop\content\322330\3853257361\`，双击 **`install_windows.bat`**。启动 64 位游戏并启用伴生模组即可在主菜单右下角确认引擎状态。
+  2. **GitHub 压缩包 / 手动安装**：从 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) 下载并完整解压 `StarveJIT-*-win64-dst.zip`，双击 **`install_windows.bat`**；或手动将 `dbghelp.dll` 和整个 `StarveJIT\` 文件夹复制到 `<游戏根目录>\bin64\`。
+  3. **PowerShell 一行命令**：
+     ```powershell
+     irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex
+     ```
+- **卸载**：退出游戏，双击 **`uninstall_windows.bat`**（或手动删除 `<游戏根目录>\bin64\dbghelp.dll` 与 `<游戏根目录>\bin64\StarveJIT\`）。
+- **故障诊断与杀软误报**：若安装或启动失败，可双击 `diagnose_windows.bat` 上传诊断报告并获取诊断编号（仅本地保存请运行 `diagnose_windows.bat --no-upload`）。部分杀毒软件可能对未签名代理 `dbghelp.dll` 误报，可核对发布页 SHA-256 后添加信任，或从源码自行编译。
+
+---
+
+### 2. Windows 专用服务器
+
+Windows 64 位独立专服（`dontstarve_dedicated_server_nullrenderer_x64.exe`）与客户端共用同一份 Windows 安装包（`StarveJIT-*-win64-dst.zip` 或工坊目录 `3853257361\bin64\`）。
+
+- **安装 / 更新**（先关闭所有 Master / Caves 专服进程）：
+  - **手动复制（推荐 SteamCMD / 面板专服）**：从 `StarveJIT-*-win64-dst.zip`（或工坊 `3853257361\bin64\`）将 **`dbghelp.dll`** 和整个 **`StarveJIT\`** 文件夹复制到 `<专服根目录>\bin64\`（与 `dontstarve_dedicated_server_nullrenderer_x64.exe` 同目录），按原脚本正常启动 64 位专服即可。
+  - **脚本指定目录安装**：直接将 `<专服根目录>` 文件夹**拖拽到 `install_windows.bat` 图标上**，或在终端执行：
+    ```bat
+    install_windows.bat "C:\你的专服目录"
+    ```
+    *（注：当同一台电脑同时装有客户端与专服时，直接双击 `install_windows.bat` 默认优先安装到客户端，因此专服请使用拖拽、传参或手动复制。）*
+- **卸载**：关闭专服后，将 `<专服根目录>` 拖到 `uninstall_windows.bat` 上（或执行 `uninstall_windows.bat "C:\你的专服目录"`），或手动删除 `<专服根目录>\bin64\dbghelp.dll` 与 `<专服根目录>\bin64\StarveJIT\`。
+
+---
+
+### 3. Linux / Steam Deck 客户端（Proton，含本地自建房）
+
+Linux 与 Steam Deck 客户端通过 Steam Proton 运行 64 位 Windows 版《饥荒联机版》，需要 `bash` 与 `python3`（3.8+）。**首次安装前请先用 Proton 启动一次 64 位游戏并退出**，以生成 Wine 前缀配置（`compatdata/322330/pfx/user.reg`）。
+
+- **安装 / 更新**（先退出游戏，任选一种方式）：
+  1. **一行命令（仅安装 Proton 客户端）**：
+     ```bash
+     curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton
+     ```
+  2. **创意工坊或压缩包脚本**：订阅 [StarveJIT 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) 后进入 `steamapps/workshop/content/322330/3853257361/`（或解压 `StarveJIT-*-win64-dst.zip`），运行：
+     ```bash
+     bash install_proton.sh
+     ```
+     启动 64 位游戏并开启伴生模组即可在主菜单确认状态。
+- **卸载**：退出游戏后运行 `bash uninstall_proton.sh`，或执行：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton --uninstall
+  ```
+  *（卸载会自动恢复原 DLL 与 Wine 注册表项；若曾手动在 Steam 启动选项添加过 `WINEDLLOVERRIDES="dbghelp=n,b"`，请一并移除。）*
 
 <details>
-<summary>Linux 多库、手动选目录和卸载</summary>
+<summary>Linux 客户端进阶：多 Steam 库、手动指定路径与预览 (--dry-run)</summary>
 
-一行命令默认处理检测到的 Proton 客户端和 Linux 专服。把末尾的 `| bash` 改成 `| bash -s -- --proton --dry-run` 可只预览客户端路径，不下载也不写入。改成 `| bash -s -- --proton --uninstall` 可只卸载客户端。只处理专服时用 `--server` 替换 `--proton`。
-
-脚本读取 Steam 库和游戏清单，核对 `bin64` 下的程序，优先使用游戏同一库的 `compatdata/322330/pfx/user.reg`。遇到多个匹配项可在终端选择，或加 `--gui` 使用 Zenity 或 KDialog。也可以在解压目录直接指定路径。
+脚本会读取 Steam 库清单并优先匹配游戏所在库下的 `compatdata/322330/pfx/user.reg`。存在多个库时可在终端交互选择，或加 `--gui` 调用 Zenity / KDialog，也可手动指定路径或只预览不写入：
 
 ```bash
 bash install_proton.sh --dry-run
 bash install_proton.sh --dst-dir "/path/to/Don't Starve Together" --compat-dir "/path/to/steamapps/compatdata/322330"
-bash uninstall_proton.sh
 ```
-
-若还没有 `user.reg`，用 Proton 启动游戏并退出后再运行一次安装脚本。卸载会恢复安装前的 DLL 和脚本管理的 Wine 设置。若手动添加过 `WINEDLLOVERRIDES="dbghelp=n,b"`，请一并从 Steam 启动选项中移除。
 </details>
 
-> 安装完成后重启 64 位《饥荒联机版》即可生效。部分杀毒软件可能对未签名的代理文件 `dbghelp.dll` 误报，可核对发布页 SHA-256 后放行，或从源码自行编译。
+---
 
-### Linux 专用服务器
+### 4. Linux 专用服务器
 
-若要把工具安装到 `~/.local/share/StarveJIT`，在工坊目录或专服解压目录运行 `bash install_linux.sh --server`。SteamCMD 用户可加 `--server-dir "/path/to/server"`。复制脚本输出的启动命令，卸载时去掉启动前缀并运行 `bash install_linux.sh --server --uninstall`。
+原生 Linux x86-64 专用服务器（`dontstarve_dedicated_server_nullrenderer_x64`）通过 `LD_PRELOAD` 注入 `libstarvejit_dst.so`。
 
-从 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) 下载并解压 `StarveJIT-*-linux-x64-dst-server.tar.gz`，使用封装脚本或 `LD_PRELOAD` 启动（卸载只需移除该前缀）：
-
-```bash
-./starvejit-dst-launch "/path/to/dontstarve_dedicated_server_nullrenderer_x64" -cluster Cluster_1 -shard Master
-# 或
-LD_PRELOAD="/path/to/libstarvejit_dst.so" ./dontstarve_dedicated_server_nullrenderer_x64 -cluster Cluster_1 -shard Master
-```
+- **安装与启动**（任选一种方式）：
+  1. **解压即用（推荐 SteamCMD / 容器 / 面板服）**：从 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) 下载并解压 `StarveJIT-*-linux-x64-dst-server.tar.gz`，在专服启动命令前加上 `starvejit-dst-launch` 或 `LD_PRELOAD`：
+     ```bash
+     ./starvejit-dst-launch "/path/to/dontstarve_dedicated_server_nullrenderer_x64" -cluster Cluster_1 -shard Master
+     # 或直接使用 LD_PRELOAD：
+     LD_PRELOAD="/path/to/libstarvejit_dst.so" ./dontstarve_dedicated_server_nullrenderer_x64 -cluster Cluster_1 -shard Master
+     ```
+  2. **安装到 `~/.local/share/StarveJIT`**：
+     ```bash
+     # 在线一行安装（仅处理 Linux 专服；SteamCMD 自定义目录可追加 --server-dir "/path/to/server"）
+     curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --server
+     # 或在专服包 / 工坊目录下运行本地脚本：
+     bash install_linux.sh --server
+     ```
+     随后使用终端输出的封装命令启动 Master / Caves 各分片。
+- **更新**：关闭专服进程后，覆盖解压新版文件或重新运行一次上述安装命令，再重启专服。
+- **卸载**：移除启动脚本中的 `starvejit-dst-launch` / `LD_PRELOAD` 前缀即可恢复原版；若安装到了 `~/.local/share/StarveJIT`，可运行 `bash install_linux.sh --server --uninstall`（或在线命令末尾加 `--server --uninstall`）清理文件。
 
 <details>
 <summary>从源码构建与常用环境变量</summary>
