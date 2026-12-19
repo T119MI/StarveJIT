@@ -9,6 +9,7 @@
   <a href="README.en.md">English</a> ·
   <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361">Steam 创意工坊</a> ·
   <a href="https://github.com/f1sherb0y/StarveJIT/releases/latest">下载发布版</a> ·
+  <a href="https://www.bilibili.com/video/BV1GSyPzhEdj/">Bilibili 视频</a> ·
   <a href="CHANGELOG.md">更新日志</a>
 </p>
 

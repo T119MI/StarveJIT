@@ -9,6 +9,7 @@
   <a href="README.md">简体中文</a> ·
   <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361">Steam Workshop</a> ·
   <a href="https://github.com/f1sherb0y/StarveJIT/releases/latest">Releases</a> ·
+  <a href="https://www.bilibili.com/video/BV1GSyPzhEdj/">Bilibili Video</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
