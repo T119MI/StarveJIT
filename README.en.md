@@ -41,7 +41,7 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 
 ## Compatibility
 
-- **Encrypted & large mods**: Supports encrypted, obfuscated, and giant content mods (such as *Island Adventures*, *Dengxian*, *Functional Medal*, *Xuan'er*, and *Tropical Experience*) out of the box ([Verified Encrypted & Obfuscated Mods List](docs/encrypted-mods.md#verified-encrypted--obfuscated-mods-english)).
+- **Encrypted & large mods**: Supports encrypted, obfuscated, and giant content mods (such as *Island Adventures*, *Dengxian*, *Functional Medal*, *Xuan'er*, and *Tropical Experience*) out of the box ([Tested Encrypted Mods List](docs/encrypted-mods.md#tested-encrypted-mods)).
 - **DontStarveLuaJIT2 plugin compatibility**: Client-side drop-in support for popular DLJ2 plugins (such as *Fast Loading*, *Chinese IME Compat*, *DST Animation Interpolation*, and *FmodLimit*; off by default on dedicated servers, configurable via `STARVEJIT_DST_PLUGINS=0|1`).
 - **Saves & worldgen**: Same world generation and save format as Vanilla; safe to install or remove at any time.
 - **Client & self-hosted**: Client-only companion mod — teammates do not need to subscribe. A single install covers both the Client and Self-Hosted worlds (Master + Caves).
