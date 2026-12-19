@@ -79,11 +79,12 @@
 [/list]
 
 [h2]安装与更新[/h2]
-订阅本模组并等待 Steam 下载完成，[b]先退出游戏[/b]，任选以下最顺手的方式完成安装（[b]更新版本时退出游戏重新运行一次即可覆盖更新，无需先卸载[/b]）：
+订阅本模组并等待 Steam 下载完成，[b]先退出游戏[/b]，任选以下一种方式完成安装（[b]更新版本时退出游戏重新运行一次即可覆盖更新，无需先卸载[/b]）：
 [olist]
-[*][b]免找目录 · 纯本地一键运行（Windows 推荐，无需连 GitHub）：[/b]按 [b]Win + X[/b] 打开「终端 / PowerShell」，粘贴下面整行命令并回车（自动跨盘找到本工坊目录并运行安装器）：
-$s=(gp HKCU:\Software\Valve\Steam -EA 0).SteamPath;$p=@($s)+(gc "$s/steamapps/libraryfolders.vdf" -Encoding UTF8 -EA 0|%{if($_ -match '"(?:path|\d+)"\s+"(?<p>\w:.+)"'){$Matches.p -replace '\\\\','\'}})|%{if($_){Join-Path $_ 'steamapps\workshop\content\322330\3853257361\install_windows.bat'}}|?{$_ -and (Test-Path -LiteralPath $_)}|Select -First 1;if($p){& $p}else{Write-Warning 'Workshop 3853257361 not found. Subscribe in Steam first.'}
-[*][b]纯鼠标从 Steam 快捷跳转安装（无需自己翻盘）：[/b]在 Steam 库右键《Don't Starve Together》→ [b]管理 → 浏览本地文件[/b]，点击资源管理器上方地址栏中的 [b]steamapps[/b] 退回上级，依次进入 [b]workshop\content\322330\3853257361\[/b]，Windows 双击 [b]install_windows.bat[/b]（Linux / Steam Deck Proton 运行 [b]bash install_proton.sh[/b]）。
+[*][b]一行命令自动安装（推荐，免找目录）：[/b]Windows 按 [b]Win + X[/b] 打开「终端 / PowerShell」，粘贴回车：
+[b]irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex[/b]
+（Linux / Steam Deck Proton 运行：[b]curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton[/b]；脚本会自动定位游戏目录并直接复用已订阅的本地工坊文件。）
+[*][b]从 Steam 快捷跳转工坊目录安装（纯鼠标操作）：[/b]在 Steam 库右键《Don't Starve Together》→ [b]管理 → 浏览本地文件[/b]，点击资源管理器上方地址栏中的 [b]steamapps[/b] 退回上级，依次进入 [b]workshop\content\322330\3853257361\[/b]，Windows 双击 [b]install_windows.bat[/b]（Proton 运行 [b]bash install_proton.sh[/b]）。
 [*][b]独立压缩包双击即装（免找目录）：[/b]从 [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url]（或游戏主菜单右下角点击 [b]StarveJIT[/b] →「备用下载」）下载 [b]StarveJIT-*-win64-dst.zip[/b]，解压到桌面任意位置双击 [b]install_windows.bat[/b] 自动识别游戏目录安装。
 [/olist]
 安装后打开 64 位游戏并启用本模组，即可在主菜单右下角确认引擎版本。

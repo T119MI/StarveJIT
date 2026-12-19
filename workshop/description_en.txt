@@ -81,9 +81,10 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 [h2]Install and Update[/h2]
 Subscribe, wait for Steam to finish downloading, [b]quit DST[/b], and pick whichever method is easiest ([b]to update after a release, simply quit DST and re-run the installer — no need to uninstall first[/b]):
 [olist]
-[*][b]Zero path hunting · Offline PowerShell one-liner (Windows Recommended):[/b] Press [b]Win + X[/b] → [b]Terminal / PowerShell[/b], paste the line below, and press Enter (automatically finds your subscribed Workshop folder across all drives and runs the installer):
-$s=(gp HKCU:\Software\Valve\Steam -EA 0).SteamPath;$p=@($s)+(gc "$s/steamapps/libraryfolders.vdf" -Encoding UTF8 -EA 0|%{if($_ -match '"(?:path|\d+)"\s+"(?<p>\w:.+)"'){$Matches.p -replace '\\\\','\'}})|%{if($_){Join-Path $_ 'steamapps\workshop\content\322330\3853257361\install_windows.bat'}}|?{$_ -and (Test-Path -LiteralPath $_)}|Select -First 1;if($p){& $p}else{Write-Warning 'Workshop 3853257361 not found. Subscribe in Steam first.'}
-[*][b]Quick folder jump via Steam UI (mouse-only):[/b] Right-click [i]Don't Starve Together[/i] in your Steam Library → [b]Manage → Browse local files[/b], click [b]steamapps[/b] in the File Explorer address bar, open [b]workshop\content\322330\3853257361\[/b], and double-click [b]install_windows.bat[/b] on Windows (or run [b]bash install_proton.sh[/b] on Linux / Steam Deck Proton).
+[*][b]One-line auto installer (Recommended, zero path hunting):[/b] On Windows, press [b]Win + X[/b] → [b]Terminal / PowerShell[/b] and run:
+[b]irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex[/b]
+(On Linux / Steam Deck Proton, run: [b]curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton[/b] — automatically detects your DST folder and reuses your local subscribed Workshop files.)
+[*][b]Quick folder jump via Steam UI (mouse-only):[/b] Right-click [i]Don't Starve Together[/i] in your Steam Library → [b]Manage → Browse local files[/b], click [b]steamapps[/b] in the File Explorer address bar, open [b]workshop\content\322330\3853257361\[/b], and double-click [b]install_windows.bat[/b] on Windows (or run [b]bash install_proton.sh[/b] on Proton).
 [*][b]Standalone ZIP anywhere (zero path hunting):[/b] Download [b]StarveJIT-*-win64-dst.zip[/b] from [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url], extract it to your Desktop or Downloads folder, and double-click [b]install_windows.bat[/b] (auto-detects your DST folder across all drives).
 [/olist]
 Launch 64-bit DST and enable this companion mod to verify the engine version on the main menu.

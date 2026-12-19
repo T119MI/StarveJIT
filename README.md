@@ -64,18 +64,14 @@
 
 单次安装同时加速 64 位客户端与游戏内创建的自建房（地上 + 洞穴）。
 
-- **安装 / 更新**（先退出游戏，任选最顺手的一种——**方式 1、2 全程自动识别游戏目录，无需自己找路径**）：
-  1. **下载压缩包双击即装（免找目录，最直观）**：从 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) 下载 `StarveJIT-*-win64-dst.zip`，**完整解压到桌面或任意位置**，直接双击 **`install_windows.bat`**（脚本会自动扫描所有磁盘与 Steam 库定位《饥荒联机版》完成安装）。随后在 Steam 启用 [StarveJIT 创意工坊伴生模组](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) 并启动 64 位游戏，即可在主菜单右下角确认引擎状态。
-  2. **PowerShell 一行命令自动安装（免找目录、免解压）**：按 `Win + X` 打开「终端 / PowerShell」，粘贴对应命令回车：
-     - **已订阅创意工坊 · 纯本地离线运行（无需连 GitHub，国内直连推荐）**：先在 Steam 订阅 [StarveJIT 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) 并等下载完成，自动跨盘定位本地工坊脚本并运行：
-       ```powershell
-       $s=(gp HKCU:\Software\Valve\Steam -EA 0).SteamPath;$p=@($s)+(gc "$s/steamapps/libraryfolders.vdf" -Encoding UTF8 -EA 0|%{if($_ -match '"(?:path|\d+)"\s+"(?<p>\w:.+)"'){$Matches.p -replace '\\\\','\'}})|%{if($_){Join-Path $_ 'steamapps\workshop\content\322330\3853257361\install_windows.bat'}}|?{$_ -and (Test-Path -LiteralPath $_)}|Select -First 1;if($p){& $p}else{Write-Warning 'Workshop 3853257361 not found. Subscribe in Steam first.'}
-       ```
-     - **在线自动安装**（优先复用本地已订阅工坊文件，未订阅则从 GitHub 拉取最新版并校验 SHA-256）：
-       ```powershell
-       irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex
-       ```
-  3. **从 Steam 快捷打开工坊目录安装（纯鼠标操作，无需自己翻盘）**：订阅工坊下载完成后，在 Steam 库右键 **《Don't Starve Together》→ 管理 → 浏览本地文件**，点击资源管理器上方地址栏中的 **`steamapps`** 退回上级，依次进入 **`workshop\content\322330\3853257361\`**，双击 **`install_windows.bat`**。（或手动将 `bin64\` 下的 `dbghelp.dll` 和整个 `StarveJIT\` 文件夹复制到 `<游戏根目录>\bin64\`。）
+- **安装 / 更新**（先退出游戏，任选一种——**方式 1、2 全程自动识别游戏目录，无需自己找路径**）：
+  1. **PowerShell 一行命令（推荐，免找目录、免解压）**：按 `Win + X` 打开「终端 / PowerShell」，粘贴回车（若已订阅 [StarveJIT 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) 会直接复用本地工坊文件，否则自动拉取最新版并校验 SHA-256）：
+     ```powershell
+     irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex
+     ```
+  2. **下载压缩包双击即装（免找目录）**：从 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) 下载 `StarveJIT-*-win64-dst.zip`，**完整解压到桌面或任意位置**，直接双击 **`install_windows.bat`**（自动跨盘扫描 Steam 库定位《饥荒联机版》完成安装）。
+  3. **从 Steam 快捷打开工坊目录安装（纯鼠标操作）**：订阅 [StarveJIT 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) 下载完成后，在 Steam 库右键 **《Don't Starve Together》→ 管理 → 浏览本地文件**，点击资源管理器上方地址栏中的 **`steamapps`** 退回上级，依次进入 **`workshop\content\322330\3853257361\`**，双击 **`install_windows.bat`**。（或手动将 `bin64\` 下的 `dbghelp.dll` 和整个 `StarveJIT\` 文件夹复制到 `<游戏根目录>\bin64\`。）
+  - 安装后启动 64 位游戏并启用伴生模组，即可在主菜单右下角确认引擎状态。
 - **卸载**：退出游戏，双击 **`uninstall_windows.bat`**；或直接在 Steam 库右键游戏 → **管理 → 浏览本地文件**，进入 `bin64\` 删除 **`dbghelp.dll`** 与 **`StarveJIT\`** 文件夹。
 - **故障诊断与杀软误报**：若安装或启动失败，可双击 `diagnose_windows.bat` 上传诊断报告并获取诊断编号（仅本地保存请运行 `diagnose_windows.bat --no-upload`）。部分杀毒软件可能对未签名代理 `dbghelp.dll` 误报，可核对发布页 SHA-256 后添加信任，或从源码自行编译。
 
