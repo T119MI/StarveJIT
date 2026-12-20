@@ -918,6 +918,7 @@ static void sj_dst_opt_win64_install_with_rvas(uintptr_t exe_base,
   int opt8_uc = 0, opt8_bones = 0;
   int want_opt3, want_opt7, want_opt8;
   int want_mesh, want_release, release = 0;
+  int target_fps = 0, target_fps_ok = 0;
   const char *budget_env;
 
   if (!exe_base || !C)
@@ -967,6 +968,8 @@ static void sj_dst_opt_win64_install_with_rvas(uintptr_t exe_base,
   if (opt8_uc || want_mesh)
     opt8_bones = sj_install_draw_anim(opt8_uc, want_mesh);
 
+  target_fps_ok = sj_install_target_fps(&target_fps);
+
   sj_opt_seal_island();
 
   if (g_opt_log) {
@@ -979,13 +982,14 @@ static void sj_dst_opt_win64_install_with_rvas(uintptr_t exe_base,
     else
       snprintf(pace_buf, sizeof(pace_buf), "SKIP");
 
-    g_opt_log("Client render/net opts: NetPace=%s BloomCull=%s UniformCache=%s%s AnimMeshCache=%s RenderbufferRelease=%s",
+    g_opt_log("Client render/net opts: NetPace=%s BloomCull=%s UniformCache=%s%s AnimMeshCache=%s RenderbufferRelease=%s TargetFPS=%s",
               pace_buf,
               !want_opt7 ? "OFF" : (opt7_bloom ? "ON" : "SKIP"),
               !want_opt8 ? "OFF" : (opt8_uc    ? "ON" : "SKIP"),
               (want_opt8 && opt8_uc && opt8_bones) ? "+BoneTrim" : "",
               !want_mesh ? "OFF" : (g_mesh_enabled ? "ON" : "SKIP"),
-              !want_release ? "OFF" : (release ? "ON" : "SKIP"));
+              !want_release ? "OFF" : (release ? "ON" : "SKIP"),
+              target_fps <= 0 ? "OFF" : (target_fps_ok ? "ON" : "SKIP"));
   }
 }
 
