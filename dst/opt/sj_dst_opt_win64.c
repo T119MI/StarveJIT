@@ -11,4 +11,5 @@
 #include "win64_client/01_host_kernels.inc"
 #include "win64_client/02_client_hooks_base.inc"
 #include "win64_client/03_opt3_netpace.inc"
+#include "win64_client/05_target_fps.inc"
 #include "win64_client/04_opt7_8_bloom_gles2_init.inc"
